@@ -70,9 +70,9 @@ function failure(result: unknown) {
   if ("ok" in result && result.ok === false || "success" in result && result.success === false || "removed" in result && result.removed === false) return true;
   return "issues" in result && Array.isArray(result.issues) && result.issues.length > 0;
 }
-async function dispatch(command: Command, flags: Flags, ask?: Prompt, onAthlete?: (context: AthleteContext) => void): Promise<unknown> {
+async function dispatch(command: Command, flags: Flags, ask?: Prompt, onAthlete?: (context: AthleteContext) => void, onProgress?: (message: string) => void): Promise<unknown> {
   checkFields(command, flags);
-  return await command.run(flags, ask, onAthlete);
+  return await command.run(flags, ask, onAthlete, onProgress);
 }
 const render = (result: unknown) => JSON.stringify(result ?? null, null, 2);
 
@@ -119,7 +119,7 @@ async function interactiveCommand(command: Command) {
   progress?.start("Contacting provider");
   try {
     let selected: AthleteContext | undefined;
-    const result = await dispatch(command, flags, prompt, context => { selected = context; });
+    const result = await dispatch(command, flags, prompt, context => { selected = context; }, message => progress?.message(message));
     progress?.stop(failure(result) ? "Finished with issues" : "Provider request finished");
     const columns = Math.max(12, terminalWidth() - 8);
     const content = resultBody(command, result, columns);
@@ -207,7 +207,12 @@ export async function main(argv: string[]) {
       request.values[request.command.argument.name] = await chooseAthlete();
     }
     let selected: AthleteContext | undefined;
-    const result = await dispatch(request.command, request.values, tty() && !json ? prompt : undefined, context => { selected = context; });
+    const spinner = !json && tty() && /^(training plan|food (search|log)|garmin (bind|sync|backfill))$/.test(request.command.name) ? ui.spinner() : undefined;
+    spinner?.start("Contacting provider");
+    let result: unknown;
+    try {
+      result = await dispatch(request.command, request.values, tty() && !json ? prompt : undefined, context => { selected = context; }, message => spinner?.message(message));
+    } finally { spinner?.stop(); }
     console.log(json ? render(result) : resultView(request.command, result, selected));
     if (failure(result)) process.exitCode = 1;
   } catch (error) {

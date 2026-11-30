@@ -9,6 +9,7 @@ Initialize Footon and create an athlete first. In the examples, omit `--athlete 
 ```sh
 footon garmin auth --athlete alex
 footon garmin bind --athlete alex
+footon garmin backfill --athlete alex --all
 footon garmin backfill --athlete alex --from 2026-10-01 --to 2026-10-07
 footon garmin sync --athlete alex --days 14
 footon garmin coverage --athlete alex --from 2026-10-01 --to 2026-10-07 --json
@@ -18,7 +19,9 @@ footon garmin coverage --athlete alex --from 2026-10-01 --to 2026-10-07 --json
 
 `bind` verifies the authenticated Garmin profile and associates it with the athlete in SQLite. It refuses to reassign a binding or bind the same account to another athlete. Imports verify the binding again before requesting datasets. Earlier imported data cannot establish a binding.
 
-Backfill dates are inclusive; prefer short ranges for long histories. Incremental sync defaults to seven lookback days and revisits earlier uncovered windows. `--dry-run` contacts Garmin but uses a read-only SQLite connection and in-memory tokens. `coverage` is local and does not require tokens. No automatic job is installed.
+`backfill --all` starts at Garmin's earliest recorded activity. Garmin exposes no account creation date, so the reported start is an estimate and the report says so; without activities the import covers a bounded 10-year horizon. `--all` and explicit ranges are both split into 90-day windows. Every window is checked against the per-dataset coverage ledger first, so an interrupted import resumes at the first uncovered day and completed windows are not repeated. Rate-limited requests wait for `Retry-After`, capped at 60 seconds with three retries, before that dataset is reported as failed; the other datasets continue. The report separates queried dates (`coverage`), returned records (`totals`), and provider limits (`limitations`, which flags leading windows Garmin answered with no records). `--dry-run` contacts Garmin but uses a read-only SQLite connection and in-memory tokens. `coverage` is local and does not require tokens. No automatic job is installed.
+
+Incremental `sync` is unchanged. It defaults to seven lookback days and revisits the earliest uncovered day plus the overlap before it, so recent and incomplete days stay fresh after a backfill.
 
 ## Imported data
 
@@ -54,4 +57,4 @@ Each import command prints counts for imported, updated, unchanged, skipped, and
 
 ## Limitations
 
-The importer uses the current Garmin response types and tested fixtures. It does not make live Garmin requests during tests. Confirm response field behavior against an account before relying on production imports, especially weight range summaries and device-dependent sleep or HRV data. Garmin can return no data for a date when a device did not record a measurement. Footon records successful requests, not proof of device coverage or upstream completeness. The five datasets still share one date range per run; a long gap can make a subsequent incremental run expensive.
+The importer uses the current Garmin response types and tested fixtures. It does not make live Garmin requests during tests. Confirm response field behavior against an account before relying on production imports, especially weight range summaries and device-dependent sleep or HRV data. Garmin can return no data for a date when a device did not record a measurement. Footon records successful requests, not proof of device coverage or upstream completeness. The five datasets still share one date range per run; history imports query each dataset per uncovered window in sequence, so a long history makes many requests even though each one is bounded.

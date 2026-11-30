@@ -4,7 +4,7 @@ import {
   type CompletedActivity,
   type CompletedActivityInput,
 } from "@footon/blocks";
-import type { Garmin } from "@footon/garmin";
+import { GarminRateLimitError, type Garmin } from "@footon/garmin";
 import { getSyncWindows, getUncoveredSyncRanges, syncAttempts, syncState, type FootonDb, type SyncOutcome } from "@footon/storage";
 import {
   getObservations,
@@ -30,6 +30,11 @@ export type GarminSyncClient = {
   weight: Pick<Garmin["weight"], "list">;
 };
 
+/** The additional activity reads that date a history import. */
+export type GarminHistoryClient = GarminSyncClient & {
+  activities: Pick<Garmin["activities"], "listByDate" | "count" | "list">;
+};
+
 export const SYNC_DATASETS = [
   "activities",
   "resting_heart_rate",
@@ -40,6 +45,19 @@ export const SYNC_DATASETS = [
 export type SyncDataset = typeof SYNC_DATASETS[number];
 export type SyncCounts = { imported: number; updated: number; unchanged: number; skipped: number; failed: number };
 export type SyncIssue = { dataset: SyncDataset; reference: string; reason: string };
+export type HistoryStart = {
+  startDate: string;
+  source: "oldest-activity" | "default-horizon";
+  estimated: boolean;
+  reason: string;
+};
+export type DatasetCoverage = {
+  queriedFrom: string | null;
+  queriedTo: string | null;
+  queriedDays: number;
+  windows: number;
+  emptyWindows: number;
+};
 export type SyncReport = {
   provider: "garmin";
   range: { startDate: string; endDate: string };
@@ -48,6 +66,10 @@ export type SyncReport = {
   outcomes: Record<SyncDataset, SyncOutcome>;
   totals: SyncCounts;
   issues: SyncIssue[];
+  history?: HistoryStart;
+  windows?: { total: number; queried: number; skipped: number };
+  coverage?: Record<SyncDataset, DatasetCoverage>;
+  limitations?: string[];
 };
 
 type SyncRequest = {
@@ -57,6 +79,20 @@ type SyncRequest = {
   range: { startDate: string; endDate: string };
   dryRun?: boolean;
   now?: Date;
+  /** Only these datasets are queried; the rest report unattempted. */
+  datasets?: readonly SyncDataset[];
+};
+
+export type HistoryRequest = Omit<SyncRequest, "garmin" | "range" | "datasets"> & {
+  garmin: GarminHistoryClient;
+  /** Replaces full-history discovery. */
+  range?: { startDate: string; endDate: string };
+  /** Import from Garmin's earliest recorded activity through today. */
+  all?: boolean;
+  chunkDays?: number;
+  onProgress?: (message: string) => void;
+  /** Test seam for rate-limit waits. */
+  wait?: (ms: number) => Promise<void>;
 };
 
 const emptyCounts = (): SyncCounts => ({ imported: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0 });
@@ -180,6 +216,7 @@ export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
     issues: [],
   };
   const existingRange = localRange(range);
+  const wanted = new Set<SyncDataset>(request.datasets ?? SYNC_DATASETS);
   const knownActivities = dryRun ? getCompletedActivities(request.db, request.user.id, existingRange) : [];
   const knownObservations = dryRun ? getObservations(request.db, request.user.id, existingRange) : [];
   let stopAfterRequestError = false;
@@ -219,7 +256,7 @@ export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
     if (!dryRun) writeState(request.db, request.user.id, dataset, range, status, now, stateIssue);
   };
 
-  await execute("activities", () => request.garmin.activities.listByDate(range.startDate, range.endDate), raw => {
+  if (wanted.has("activities")) await execute("activities", () => request.garmin.activities.listByDate(range.startDate, range.endDate), raw => {
     if (!Array.isArray(raw)) return [ { status: "failed", reference: "activities:range", reason: "Activity response is not an array" } ];
     return raw.map(item => normalizeActivity(item, request.user.timezone));
   }, value => {
@@ -231,7 +268,7 @@ export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
     return !existing ? "imported" : sameActivity(existing, value, request.user.timezone) ? "unchanged" : "updated";
   });
 
-  await execute("resting_heart_rate", () => request.garmin.wellness.restingHeartRate(range.startDate, range.endDate), raw => {
+  if (wanted.has("resting_heart_rate")) await execute("resting_heart_rate", () => request.garmin.wellness.restingHeartRate(range.startDate, range.endDate), raw => {
     if (!Array.isArray(raw)) return [{ status: "failed", reference: "rhr:range", reason: "Resting heart-rate response is not an array" }];
     return normalizeRestingHeartRate(raw, request.user.timezone);
   }, value => {
@@ -243,7 +280,7 @@ export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
     return !existing ? "imported" : sameObservation(existing, value, request.user.timezone) ? "unchanged" : "updated";
   });
 
-  await execute("hrv_rmssd", () => request.garmin.wellness.hrvRange(range.startDate, range.endDate), raw => normalizeHrvRange(raw, request.user.timezone), value => {
+  if (wanted.has("hrv_rmssd")) await execute("hrv_rmssd", () => request.garmin.wellness.hrvRange(range.startDate, range.endDate), raw => normalizeHrvRange(raw, request.user.timezone), value => {
     if (!("metric" in value)) throw new Error("Wrong domain record type");
     return upsertImportedObservation(request.db, request.user.id, request.user.timezone, value).status;
   }, value => {
@@ -252,7 +289,7 @@ export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
     return !existing ? "imported" : sameObservation(existing, value, request.user.timezone) ? "unchanged" : "updated";
   });
 
-  await execute("sleep_duration", () => request.garmin.wellness.sleepDaily(range.startDate, range.endDate), raw => {
+  if (wanted.has("sleep_duration")) await execute("sleep_duration", () => request.garmin.wellness.sleepDaily(range.startDate, range.endDate), raw => {
     if (!Array.isArray(raw)) return [{ status: "failed", reference: "sleep:range", reason: "Sleep response is not an array" }];
     return normalizeSleepDaily(raw, request.user.timezone);
   }, value => {
@@ -264,7 +301,7 @@ export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
     return !existing ? "imported" : sameObservation(existing, value, request.user.timezone) ? "unchanged" : "updated";
   });
 
-  await execute("body_weight", () => request.garmin.weight.list(range.startDate, range.endDate), raw => normalizeWeightRange(raw, request.user.timezone), value => {
+  if (wanted.has("body_weight")) await execute("body_weight", () => request.garmin.weight.list(range.startDate, range.endDate), raw => normalizeWeightRange(raw, request.user.timezone), value => {
     if (!("metric" in value)) throw new Error("Wrong domain record type");
     return upsertImportedObservation(request.db, request.user.id, request.user.timezone, value).status;
   }, value => {
@@ -303,4 +340,216 @@ export async function runGarminIncrementalSync(options: Omit<SyncRequest, "range
   const today = options.today ?? localDateAt(options.now ?? new Date(), options.user.timezone);
   const range = getIncrementalRange(options.db, options.user.id, today, options.lookbackDays, options.overlapDays);
   return runGarminSync({ ...options, range });
+}
+
+const DEFAULT_HISTORY_DAYS = 3650;
+const DEFAULT_CHUNK_DAYS = 90;
+const RATE_LIMIT_RETRIES = 3;
+const RATE_LIMIT_WAIT_CAP_SECONDS = 60;
+const DATASET_LABELS: Record<SyncDataset, string> = {
+  activities: "activities",
+  resting_heart_rate: "resting heart rate",
+  hrv_rmssd: "HRV",
+  sleep_duration: "sleep",
+  body_weight: "body weight",
+};
+
+const sleepMs = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/**
+ * Garmin exposes no account creation date. The earliest recorded activity is the
+ * provider-reported boundary; it is still an estimate of when history began.
+ */
+export async function discoverGarminHistoryStart(
+  garmin: Pick<GarminHistoryClient, "activities">,
+  today: string,
+): Promise<HistoryStart> {
+  try {
+    const total = await garmin.activities.count();
+    if (total > 0) {
+      const oldest = (await garmin.activities.list({ start: total - 1, limit: 1 }))[0] as { startTimeLocal?: unknown } | undefined;
+      const startDate = typeof oldest?.startTimeLocal === "string" ? oldest.startTimeLocal.slice(0, 10) : undefined;
+      if (startDate && validDate(startDate) && startDate <= today) {
+        return {
+          startDate,
+          source: "oldest-activity",
+          estimated: true,
+          reason: "Garmin exposes no account creation date; the earliest recorded activity bounds the import, and earlier history may exist.",
+        };
+      }
+    }
+  } catch {
+    // Discovery is best effort; the default horizon still imports.
+  }
+  return {
+    startDate: addDays(today, -(DEFAULT_HISTORY_DAYS - 1)),
+    source: "default-horizon",
+    estimated: true,
+    reason: `Garmin did not report a dateable earliest activity; the import covers the default ${DEFAULT_HISTORY_DAYS / 365}-year horizon.`,
+  };
+}
+
+export function chunkDateRange(range: { startDate: string; endDate: string }, maxDays = DEFAULT_CHUNK_DAYS) {
+  validateRange(range);
+  if (!Number.isInteger(maxDays) || maxDays < 1 || maxDays > 3660) throw new Error("maxDays must be an integer from 1 to 3660");
+  const windows: { startDate: string; endDate: string }[] = [];
+  for (let startDate = range.startDate; startDate <= range.endDate;) {
+    const candidate = addDays(startDate, maxDays - 1);
+    const endDate = candidate > range.endDate ? range.endDate : candidate;
+    windows.push({ startDate, endDate });
+    startDate = addDays(endDate, 1);
+  }
+  return windows;
+}
+
+/** Retries 429s with Retry-After, and memoizes the binding check for one run. */
+function withRateLimits(
+  garmin: GarminHistoryClient,
+  onProgress?: (message: string) => void,
+  wait: (ms: number) => Promise<void> = sleepMs,
+): GarminHistoryClient {
+  const call = async <T>(work: () => Promise<T>): Promise<T> => {
+    for (let attempt = 0; ; attempt++) {
+      try { return await work(); }
+      catch (error) {
+        if (!(error instanceof GarminRateLimitError) || attempt >= RATE_LIMIT_RETRIES) throw error;
+        const seconds = Math.min(error.retryAfter ?? 2 ** (attempt + 1), RATE_LIMIT_WAIT_CAP_SECONDS);
+        onProgress?.(`Garmin rate limit; waiting ${seconds}s`);
+        await wait(seconds * 1000);
+      }
+    }
+  };
+  let profile: Promise<{ profileId: number }> | undefined;
+  return {
+    profile: {
+      get: () => (profile ??= call(() => garmin.profile.get()).catch(error => {
+        profile = undefined;
+        throw error;
+      })),
+    },
+    activities: {
+      listByDate: (start, end) => call(() => garmin.activities.listByDate(start, end)),
+      count: () => call(() => garmin.activities.count()),
+      list: options => call(() => garmin.activities.list(options)),
+    },
+    wellness: {
+      restingHeartRate: (start, end) => call(() => garmin.wellness.restingHeartRate(start, end)),
+      hrvRange: (start, end) => call(() => garmin.wellness.hrvRange(start, end)),
+      sleepDaily: (start, end) => call(() => garmin.wellness.sleepDaily(start, end)),
+    },
+    weight: { list: (start, end) => call(() => garmin.weight.list(start, end)) },
+  };
+}
+
+const dayCount = (startDate: string, endDate: string) => Temporal.PlainDate.from(startDate).until(endDate).days + 1;
+
+function coveredWindows(db: FootonDb, userId: string, dataset: SyncDataset, range: { startDate: string; endDate: string }) {
+  return getSyncWindows(db, userId, "garmin", dataset, range)
+    .filter(window => window.status === "complete" || window.status === "empty")
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
+}
+
+/** Union of overlapping queried windows, clipped to the range. */
+function mergedDays(windows: { startDate: string; endDate: string }[], range: { startDate: string; endDate: string }) {
+  let days = 0;
+  let cursor = range.startDate;
+  for (const window of windows) {
+    const start = window.startDate > cursor ? window.startDate : cursor;
+    if (window.endDate < start) continue;
+    days += dayCount(start, window.endDate);
+    cursor = addDays(window.endDate, 1);
+  }
+  return days;
+}
+
+function describeCoverage(db: FootonDb, userId: string, range: { startDate: string; endDate: string }) {
+  return Object.fromEntries(SYNC_DATASETS.map(dataset => {
+    const windows = coveredWindows(db, userId, dataset, range);
+    return [dataset, {
+      queriedFrom: windows[0]?.startDate ?? null,
+      queriedTo: windows.at(-1)?.endDate ?? null,
+      queriedDays: mergedDays(windows, range),
+      windows: windows.length,
+      emptyWindows: windows.filter(window => window.status === "empty").length,
+    }];
+  })) as Record<SyncDataset, DatasetCoverage>;
+}
+
+/** Empty windows at the start of the range are provider evidence, not proof of no data. */
+function coverageLimitations(db: FootonDb, userId: string, range: { startDate: string; endDate: string }, history?: HistoryStart) {
+  const notes: string[] = [];
+  if (history?.estimated) notes.push(`History start ${history.startDate} is estimated. ${history.reason}`);
+  for (const dataset of SYNC_DATASETS) {
+    const windows = coveredWindows(db, userId, dataset, range);
+    let empty = 0;
+    while (empty < windows.length && windows[empty].status === "empty") empty++;
+    if (!empty || empty === windows.length) continue;
+    const days = windows.slice(0, empty).reduce((count, window) => count + dayCount(window.startDate, window.endDate), 0);
+    notes.push(`Garmin returned no ${DATASET_LABELS[dataset]} records for ${days} queried days from ${windows[0].startDate} to ${windows[empty - 1].endDate}; that gap can be absent data or a provider retention limit.`);
+  }
+  return notes;
+}
+
+/**
+ * Imports history in bounded windows, querying only ledger gaps per dataset so an
+ * interrupted import resumes where it stopped.
+ */
+export async function runGarminHistorySync(options: HistoryRequest): Promise<SyncReport> {
+  if (!options.user.id.trim()) throw new Error("A Footon user ID is required");
+  if (!options.all && !options.range) throw new Error("Provide --all or an explicit date range");
+  const now = options.now ?? new Date();
+  const today = localDateAt(now, options.user.timezone);
+  const garmin = withRateLimits(options.garmin, options.onProgress, options.wait);
+  await requireGarminAccount(options.db, options.user.id, garmin);
+
+  const history = options.all ? await discoverGarminHistoryStart(garmin, today) : undefined;
+  if (history) options.onProgress?.(`Garmin history boundary: ${history.startDate} (${history.source})`);
+  const range = validateRange(history ? { startDate: history.startDate, endDate: today } : options.range!);
+  const windows = chunkDateRange(range, options.chunkDays);
+  const dryRun = options.dryRun ?? false;
+  const windowStats = { total: windows.length, queried: 0, skipped: 0 };
+  const report: SyncReport = {
+    provider: "garmin",
+    range,
+    dryRun,
+    datasets: Object.fromEntries(SYNC_DATASETS.map(dataset => [dataset, emptyCounts()])) as Record<SyncDataset, SyncCounts>,
+    outcomes: Object.fromEntries(SYNC_DATASETS.map(dataset => [dataset, "unattempted"])) as Record<SyncDataset, SyncOutcome>,
+    totals: emptyCounts(),
+    issues: [],
+    ...(history ? { history } : {}),
+    windows: windowStats,
+  };
+  const requested = new Set<SyncDataset>();
+
+  for (const [index, window] of windows.entries()) {
+    let queried = false;
+    for (const dataset of SYNC_DATASETS) {
+      for (const gap of getUncoveredSyncRanges(getSyncWindows(options.db, options.user.id, "garmin", dataset, window), window)) {
+        queried = true;
+        requested.add(dataset);
+        options.onProgress?.(`${DATASET_LABELS[dataset]} ${gap.startDate} to ${gap.endDate} (window ${index + 1}/${windows.length})`);
+        try {
+          const part = await runGarminSync({ db: options.db, user: options.user, garmin, range: gap, dryRun, now, datasets: [dataset] });
+          const counts = report.datasets[dataset];
+          for (const key of Object.keys(counts) as (keyof SyncCounts)[]) counts[key] += part.datasets[dataset][key];
+          report.issues.push(...part.issues);
+        } catch (error) {
+          report.datasets[dataset].failed++;
+          report.issues.push({ dataset, reference: `${gap.startDate}/${gap.endDate}`, reason: genericRequestError(error) });
+        }
+      }
+    }
+    if (queried) windowStats.queried++;
+    else { windowStats.skipped++; options.onProgress?.(`window ${index + 1}/${windows.length} already covered`); }
+  }
+
+  for (const dataset of SYNC_DATASETS) {
+    const counts = report.datasets[dataset];
+    const stored = counts.imported + counts.updated + counts.unchanged;
+    report.outcomes[dataset] = !requested.has(dataset) ? "unattempted" : counts.failed ? (stored ? "partial" : "failed") : stored ? "complete" : "empty";
+    for (const key of Object.keys(report.totals) as (keyof SyncCounts)[]) report.totals[key] += counts[key];
+  }
+  report.coverage = describeCoverage(options.db, options.user.id, range);
+  report.limitations = coverageLimitations(options.db, options.user.id, range, history);
+  return report;
 }

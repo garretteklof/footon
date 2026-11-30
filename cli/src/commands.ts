@@ -4,7 +4,7 @@ import { ACTIVITY_TYPES, checkFinalSurge, getAthleteProfile, getCompletedActivit
 import { FoodDataCentralClient, dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
 import { VITALS_METRICS, deleteManualObservation, getLatestObservation, getObservations, observationInputSchema, recordObservation, summarizeVitals, updateManualObservation } from "@footon/vitals";
 import { FileTokenStore } from "@footon/garmin";
-import { SYNC_DATASETS, bindGarminAccount, getGarminBinding, requireGarminAccount, runGarminIncrementalSync, runGarminSync } from "@footon/sync";
+import { SYNC_DATASETS, bindGarminAccount, getGarminBinding, requireGarminAccount, runGarminHistorySync, runGarminIncrementalSync } from "@footon/sync";
 import { authenticateGarmin, loadGarmin } from "./garmin";
 import { activeAthlete, resolveCliAthlete, saveAthleteId, savedAthleteId, type AthleteContext } from "./athlete-context";
 
@@ -15,7 +15,7 @@ export type Command = {
   name: string;
   description: string;
   fields: Field[];
-  run: (values: Flags, prompt?: Prompt, context?: (selected: AthleteContext) => void) => unknown;
+  run: (values: Flags, prompt?: Prompt, context?: (selected: AthleteContext) => void, progress?: (message: string) => void) => unknown;
   athlete?: "required" | "diagnostic";
   argument?: { name: string; description: string };
 };
@@ -64,11 +64,11 @@ async function withDb<T>(write: boolean, work: (db: FootonDb) => T | Promise<T>)
   try { return await work(connection.db); } finally { connection.close(); }
 }
 function cmd(name: string, description: string, fields: Field[], run: Command["run"]): Command { return { name, description, fields, run }; }
-function scoped(name: string, description: string, fields: Field[], write: boolean | ((flags: Flags) => boolean), run: (db: FootonDb, user: Athlete, flags: Flags, prompt?: Prompt) => unknown): Command {
-  return { ...cmd(name, description, fields, (flags, prompt, context) => withDb(typeof write === "function" ? write(flags) : write, db => {
+function scoped(name: string, description: string, fields: Field[], write: boolean | ((flags: Flags) => boolean), run: (db: FootonDb, user: Athlete, flags: Flags, prompt?: Prompt, progress?: (message: string) => void) => unknown): Command {
+  return { ...cmd(name, description, fields, (flags, prompt, context, progress) => withDb(typeof write === "function" ? write(flags) : write, db => {
     const selected = resolveCliAthlete(db, value(flags, "athlete"))!;
     context?.(selected);
-    return run(db, selected.athlete, flags, prompt);
+    return run(db, selected.athlete, flags, prompt, progress);
   })), athlete: "required" };
 }
 function foods(optional = false) {
@@ -232,7 +232,18 @@ export const commands: Command[] = [
     { replace: f.replace === true, verify: getGarminBinding(db, u.id) ? g => requireGarminAccount(db, u.id, g) : undefined, askMfa: p ? () => p("Garmin verification code", true) : undefined },
   )),
   scoped("garmin bind", "Verify and bind the saved Garmin account", [],true,async(db,u)=>{await bindGarminAccount(db,u,await loadGarmin(garminTokenPath(u.id),false));return {bound:true};}),
-  scoped("garmin backfill", "Import an inclusive Garmin date range", [...dates,{name:"dry-run",description:"Preview without local writes",boolean:true}],f=>!f["dry-run"],async(db,u,f)=>runGarminSync({db,user:u,range:dateRange(f),garmin:await loadGarmin(garminTokenPath(u.id),!!f["dry-run"]),dryRun:!!f["dry-run"]})),
+  scoped("garmin backfill", "Import Garmin history in bounded windows", [
+    { ...field("from", "Start date (YYYY-MM-DD)") }, { ...field("to", "End date (YYYY-MM-DD)") },
+    { name: "all", description: "Import the complete Garmin history", boolean: true },
+    { name: "dry-run", description: "Preview without local writes", boolean: true },
+  ], f=>!f["dry-run"], async (db,u,f,_prompt,progress) => {
+    const all = f.all === true, from = value(f,"from"), to = value(f,"to");
+    if (all && (from !== undefined || to !== undefined)) throw new Error("Choose --all or --from/--to, not both");
+    if (!all && (from === undefined || to === undefined)) throw new Error("Provide --all or both --from and --to");
+    const dryRun = f["dry-run"] === true;
+    const garmin = await loadGarmin(garminTokenPath(u.id), dryRun);
+    return runGarminHistorySync({ db, user: u, garmin, dryRun, onProgress: progress, ...(all ? { all: true } : { range: dateRange(f) }) });
+  }),
   scoped("garmin sync", "Run incremental Garmin sync", [field("days","Recent lookback days"),{name:"dry-run",description:"Preview without local writes",boolean:true}],f=>!f["dry-run"],async(db,u,f)=>runGarminIncrementalSync({db,user:u,lookbackDays:f.days?integer(f,"days",1,3660):undefined,garmin:await loadGarmin(garminTokenPath(u.id),!!f["dry-run"]),dryRun:!!f["dry-run"]})),
   scoped("garmin coverage", "Inspect sync coverage without contacting Garmin", dates,false,(db,u,f)=>Object.fromEntries(SYNC_DATASETS.map(d=>[d,getSyncFreshness(db,u.id,"garmin",d,dateRange(f))]))),
 ];

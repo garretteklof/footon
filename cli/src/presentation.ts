@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Athlete } from "@footon/storage";
+import type { SyncReport } from "@footon/sync";
 import type { AthleteContext } from "./athlete-context";
 import { commands, type Command } from "./commands";
 
@@ -143,7 +144,28 @@ export function resultBody(command: Command, result: unknown, columns: number) {
     const selection = result as { active: Athlete | null; staleId?: string };
     return block(selection.active ? `Active athlete: ${athleteLabel(selection.active)}` : selection.staleId ? `Saved athlete ${selection.staleId} no longer exists. Run footon athlete use to select another athlete, or athlete clear to reset.` : "No active athlete saved.", columns);
   }
+  if (command.name === "garmin backfill") return historyBody(result as SyncReport, columns);
   return dataLines(result, columns).join("\n");
+}
+
+function historyBody(report: SyncReport, columns: number) {
+  const lines = [`${report.dryRun ? "Dry run: " : ""}${report.range.startDate} to ${report.range.endDate}`];
+  if (report.history) lines.push(`History start: ${report.history.startDate} (${report.history.source}${report.history.estimated ? ", estimated" : ""})`);
+  if (report.windows) lines.push(`Windows: ${report.windows.total} total, ${report.windows.queried} queried, ${report.windows.skipped} already covered`);
+  const totals = report.totals;
+  lines.push(`Records: ${totals.imported} imported, ${totals.updated} updated, ${totals.unchanged} unchanged, ${totals.skipped} skipped, ${totals.failed} failed`);
+  if (report.coverage) {
+    lines.push("", "Coverage:");
+    for (const [dataset, coverage] of Object.entries(report.coverage)) {
+      const outcome = report.outcomes[dataset as keyof typeof report.outcomes];
+      const status = coverage.windows === 0 ? "not queried" : outcome === "unattempted" ? "already covered" : outcome;
+      const range = coverage.queriedFrom && coverage.queriedTo ? `${coverage.queriedFrom} to ${coverage.queriedTo}` : "no queried dates";
+      lines.push(`  ${dataset}: ${status} · ${coverage.queriedDays} queried days · ${coverage.emptyWindows} of ${coverage.windows} recorded windows empty · ${range}`);
+    }
+  }
+  if (report.limitations?.length) lines.push("", "Limitations:", ...report.limitations.map(note => `  - ${note}`));
+  if (report.issues.length) lines.push("", `Issues: ${report.issues.length}. Use --json for details.`);
+  return lines.map(line => block(line, columns)).join("\n");
 }
 
 export function resultContext(context: AthleteContext, columns: number) {

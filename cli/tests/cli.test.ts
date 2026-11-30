@@ -124,6 +124,20 @@ test("JSON output can be selected before the command", () => {
   expect(success(call("--json", "athlete", "list"))).toEqual([]);
 });
 
+test("garmin backfill accepts --all or one complete explicit range", () => {
+  const { call } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  const missing = call("garmin", "backfill", "--json");
+  expect(missing.code).toBe(1);
+  expect(missing.stderr).toContain("Provide --all or both --from and --to");
+  const both = call("garmin", "backfill", "--all", "--from", "2024-01-01", "--to", "2024-02-01", "--json");
+  expect(both.code).toBe(1);
+  expect(both.stderr).toContain("Choose --all or --from/--to");
+  expect(call("garmin", "backfill", "--all", "--json").stderr).toContain("No saved Garmin token");
+  expect(call("garmin", "backfill", "--help").stdout).toContain("--all");
+});
+
 test("a failed athlete deletion preserves both providers' credentials", () => {
   const { home, call } = fixture({ FOOTON_FINAL_SURGE_EMAIL: "fixture@example.test", FOOTON_FINAL_SURGE_PASSWORD: "fixture-password" });
   success(call("init", "--json"));
