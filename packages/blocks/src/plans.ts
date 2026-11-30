@@ -1,6 +1,6 @@
 import { and, eq, lt, ne, sql } from "drizzle-orm";
 import type { FootonDb } from "@footon/storage";
-import { addDays, localDateAt, validateDate } from "./time";
+import { addDays, localDateAt, mondayOf, validateDate } from "./time";
 import * as finalSurge from "./final-surge";
 import { trainingAccounts } from "./db/schema";
 import { trainingRefreshState } from "./db/refresh-schema";
@@ -42,7 +42,7 @@ export async function trainingPlan(
   const timezone = user.timezone, userId = user.id;
   let account = getAccount(db, userId);
   const today = localDateAt(Date.now(), timezone);
-  const monday = addDays(today, -((new Date(today).getUTCDay() + 6) % 7)), nextSunday = addDays(monday, 13);
+  const monday = mondayOf(today), nextSunday = addDays(monday, 13);
   let start = monday, end = query === "refresh" ? nextSunday : addDays(monday, 6);
   if (typeof query === "object") {
     if ("date" in query) start = end = validateDate(query.date);

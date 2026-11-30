@@ -89,6 +89,25 @@
         "typescript-eslint": "^8.70.1",
       },
     },
+    "packages/sync": {
+      "name": "@footon/sync",
+      "version": "0.1.0",
+      "dependencies": {
+        "@footon/blocks": "workspace:*",
+        "@footon/garmin": "workspace:*",
+        "@footon/storage": "workspace:*",
+        "@footon/vitals": "workspace:*",
+        "drizzle-orm": "^0.45.4",
+      },
+      "devDependencies": {
+        "@eslint/js": "^9.39.5",
+        "@types/bun": "^1.4.0",
+        "@types/node": "^24.0.0",
+        "eslint": "^9.39.5",
+        "typescript": "^6.0.0",
+        "typescript-eslint": "^8.70.1",
+      },
+    },
     "packages/vitals": {
       "name": "@footon/vitals",
       "version": "0.1.0",
@@ -193,6 +212,8 @@
     "@footon/mcp": ["@footon/mcp@workspace:mcp"],
 
     "@footon/storage": ["@footon/storage@workspace:packages/storage"],
+
+    "@footon/sync": ["@footon/sync@workspace:packages/sync"],
 
     "@footon/vitals": ["@footon/vitals@workspace:packages/vitals"],
 

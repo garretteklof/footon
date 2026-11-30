@@ -1,7 +1,16 @@
 /** `getWeighIns`' response: per-day summaries and the range's averages. */
 export interface WeighInRange {
-  dailyWeightSummaries?: Record<string, unknown>[];
+  dailyWeightSummaries?: WeighInSummary[];
   totalAverage?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** One daily summary from `getWeighIns`. */
+export interface WeighInSummary {
+  summaryDate?: string;
+  numOfWeightEntries?: number;
+  latestWeight?: WeighInEntry | null;
+  allWeightMetrics?: WeighInEntry[];
   [key: string]: unknown;
 }
 

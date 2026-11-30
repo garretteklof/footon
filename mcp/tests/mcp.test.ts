@@ -65,7 +65,7 @@ test("full MCP resolves only trusted senders and enforces per-user nutrition own
   try {
     const tools = (await h.rpc("tools/list", {})).tools.map((tool: any) => tool.name);
     expect((await import("node:fs")).statSync(h.configPath).mode & 0o777).toBe(0o600);
-    expect(tools.sort()).toEqual(["search_foods", "get_food_nutrients", "log_food", "update_entry", "delete_entry", "daily_nutrition_summary", "getWeeklyTrainingPlan", "getUpcomingWorkouts", "getWorkoutForDate", "refreshTrainingPlan", "record_observation", "get_observations", "get_vitals_summary"].sort());
+    expect(tools.sort()).toEqual(["search_foods", "get_food_nutrients", "log_food", "update_entry", "delete_entry", "daily_nutrition_summary", "getWeeklyTrainingPlan", "getUpcomingWorkouts", "getWorkoutForDate", "refreshTrainingPlan", "record_observation", "get_observations", "get_vitals_summary", "get_athlete_profile", "get_completed_activities", "get_weekly_training_summary"].sort());
     const storage = openStorage(h.databasePath), entryId = crypto.randomUUID();
     storage.sqlite.query("INSERT INTO food_logs VALUES (?,?,?,?,?,?,?)").run(entryId, "alex", 9, "Apple", 100, "2026-10-20T15:00:00.000Z", JSON.stringify({ caloriesKcal: 100, proteinG: 5, carbohydratesG: 20, fatG: 1, fiberG: 3, sodiumMg: 0 }));
     storage.close();
@@ -121,6 +121,40 @@ test("Vitals tools record only manual observations and keep each trusted user's 
       metric: "body_weight", value: 68, unit: "lb",
     }, "+15551234567")).isError).toBe(true);
     expect((await h.call("get_observations", { startDate: "2026-10-20", endDate: "2026-10-20" })).isError).toBe(true);
-    expect((await h.call("get_vitals_summary", { startDate: "2026-10-20", endDate: "2026-10-20" }, "+155****0000")).isError).toBe(true);
+    expect((await h.call("get_vitals_summary", { startDate: "2026-10-20", endDate: "2026-10-20" }, "+15550000000")).isError).toBe(true);
+  } finally { await h.close(); }
+}, 10000);
+
+test("training evidence is bounded, deterministic, and scoped to the trusted sender", async () => {
+  const h = await host();
+  try {
+    const storage = openStorage(h.databasePath);
+    storage.sqlite.query("INSERT INTO athlete_profiles VALUES (?,?,?)").run("alex", JSON.stringify({ goals: [{ description: "Finish a marathon" }], personalRecords: [{ event: "5k", durationSeconds: 1200 }] }), "2026-10-20T16:00:00.000Z");
+    const insert = storage.sqlite.query(`INSERT INTO completed_activities
+      (id,user_id,activity_type,started_at,local_date,timezone,duration_seconds,distance_meters,source)
+      VALUES (?,?,'run',?,?,'America/Chicago',?,?,'manual')`);
+    for (const [id, user, date, seconds, meters] of [
+      ["r1", "alex", "2026-10-19", 1200, 4000], ["r2", "alex", "2026-10-20", 1800, null],
+      ["r3", "sam", "2026-10-20", 800, 1000], ["r4", "alex", "2026-10-26", 1000, 3000],
+    ] as const) {
+      const instant = `${date}T16:00:00.000Z`;
+      insert.run(id, user, instant, date, seconds, meters);
+    }
+    storage.close();
+    const alex = "+15551234567", sam = "+15559876543";
+    const value = (result: any) => JSON.parse(result.content[0].text);
+    const profile = value(await h.call("get_athlete_profile", {}, alex));
+    expect(profile).toMatchObject({ goals: [{ description: "Finish a marathon" }], personalRecords: [{ event: "5k", durationSeconds: 1200 }] });
+    expect(profile).not.toHaveProperty("userId");
+    expect(value(await h.call("get_athlete_profile", {}, sam))).toBeNull();
+    const range = { startDate: "2026-10-19", endDate: "2026-10-25" };
+    const listing = value(await h.call("get_completed_activities", { ...range, limit: 1 }, alex));
+    expect(listing).toMatchObject({ truncated: true, activities: [{ id: "r1" }] });
+    expect(listing.activities[0]).not.toHaveProperty("userId");
+    expect((await h.call("get_completed_activities", { ...range, endDate: "2028-10-25" }, alex)).isError).toBe(true);
+    expect((await h.call("get_weekly_training_summary", { weekOf: "2026-10-20" })).isError).toBe(true);
+    const week = value(await h.call("get_weekly_training_summary", { weekOf: "2026-10-20" }, alex));
+    expect(week).toMatchObject({ ...range, runs: 2, runDays: 2, elapsedSeconds: 3000, knownDistanceMeters: 4000, runsWithDistance: 1 });
+    expect(week.garminSync.activities).toMatchObject({ status: "unattempted", uncovered: [range] });
   } finally { await h.close(); }
 }, 10000);

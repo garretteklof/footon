@@ -30,7 +30,7 @@ function prepareDirectory(path: string) {
   chmodSync(directory, 0o700);
 }
 
-function connect(path: string, create: boolean): StorageConnection {
+function connect(path: string, create: boolean, readOnly = false): StorageConnection {
   const memory = path === ":memory:";
   if (!memory) {
     if (!create && !existsSync(path)) {
@@ -39,10 +39,14 @@ function connect(path: string, create: boolean): StorageConnection {
     if (create) prepareDirectory(path);
   }
 
-  const sqlite = new Database(path, { create: memory || create, readwrite: true });
+  const sqlite = readOnly
+    ? new Database(path, { create: false, readonly: true })
+    : new Database(path, { create: memory || create, readwrite: true });
   try {
-    if (!memory) chmodSync(path, 0o600);
-    sqlite.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
+    if (!memory && !readOnly) chmodSync(path, 0o600);
+    sqlite.exec(readOnly
+      ? "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"
+      : "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
     const db = drizzle({ client: sqlite });
     return { path, sqlite, db, close: () => sqlite.close() };
   } catch (error) {
@@ -55,6 +59,13 @@ function connect(path: string, create: boolean): StorageConnection {
 export function openStorage(path?: string): StorageConnection {
   const resolvedPath = resolveDatabasePath(path);
   return connect(resolvedPath, resolvedPath === ":memory:");
+}
+
+/** Opens an existing database without write access or write-oriented PRAGMA changes. */
+export function openStorageReadOnly(path?: string): StorageConnection {
+  const resolvedPath = resolveDatabasePath(path);
+  if (resolvedPath === ":memory:") throw new Error("Read-only storage requires an existing database file");
+  return connect(resolvedPath, false, true);
 }
 
 /** Applies checked-in Drizzle migrations to an already-open connection. */

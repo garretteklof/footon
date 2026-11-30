@@ -29,6 +29,27 @@
       "when": 1792802380909,
       "tag": "0003_blocks-athlete-data",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1792815137284,
+      "tag": "0004_blocks-activity-summary",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1792815246704,
+      "tag": "0005_sync-state",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796069795991,
+      "tag": "0006_sync-coverage-and-garmin-binding",
+      "breakpoints": true
     }
   ]
 }

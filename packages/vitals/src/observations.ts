@@ -28,6 +28,10 @@ export type Observation = {
 };
 
 export type ObservationRange = DateRange & { metric?: VitalsMetric };
+export type ImportedObservationResult = {
+  status: "imported" | "updated" | "unchanged";
+  record: Observation;
+};
 export type MetricSummary = {
   metric: VitalsMetric;
   unit: VitalsUnit;
@@ -109,6 +113,68 @@ export function recordObservation(
     if (existing) return fromRow(existing);
   }
   throw new Error("Observation could not be recorded");
+}
+
+export function upsertImportedObservation(
+  db: FootonDb,
+  userId: string,
+  timezone: string,
+  rawInput: ObservationInput,
+): ImportedObservationResult {
+  const input = observationInputSchema.parse(rawInput);
+  if (!userId.trim()) throw new Error("userId is required");
+  if (!input.source || input.source === "manual" || !input.sourceKey) {
+    throw new Error("Imported observations require a non-manual source and sourceKey");
+  }
+  const observedAt = normalizeTimestamp(input.observedAt);
+  const localDate = localDateAt(observedAt, timezone);
+  const values = {
+    userId,
+    metric: input.metric,
+    value: input.value,
+    unit: input.unit,
+    observedAt,
+    localDate,
+    timezone,
+    source: input.source,
+    sourceKey: input.sourceKey,
+    note: input.note ?? null,
+  };
+  const outcome = db.transaction(tx => {
+    const existing = tx.select().from(vitalsObservations).where(and(
+      eq(vitalsObservations.userId, userId),
+      eq(vitalsObservations.source, input.source!),
+      eq(vitalsObservations.sourceKey, input.sourceKey!),
+    )).get();
+    if (!existing) {
+      const inserted = tx.insert(vitalsObservations).values({ id: crypto.randomUUID(), ...values })
+        .onConflictDoNothing().returning({ id: vitalsObservations.id }).get();
+      if (inserted) return { status: "imported" as const, id: inserted.id };
+      throw new Error("Observation could not be imported");
+    }
+    const updateValues = { ...values, note: input.note === undefined ? existing.note : input.note };
+    const unchanged = existing.metric === updateValues.metric
+      && existing.value === updateValues.value
+      && existing.unit === updateValues.unit
+      && existing.observedAt === updateValues.observedAt
+      && existing.localDate === updateValues.localDate
+      && existing.timezone === updateValues.timezone
+      && existing.note === updateValues.note;
+    if (unchanged) return { status: "unchanged" as const, id: existing.id };
+    tx.update(vitalsObservations).set(updateValues).where(and(
+      eq(vitalsObservations.id, existing.id),
+      eq(vitalsObservations.userId, userId),
+      eq(vitalsObservations.source, input.source!),
+      eq(vitalsObservations.sourceKey, input.sourceKey!),
+    )).run();
+    return { status: "updated" as const, id: existing.id };
+  });
+  const row = db.select().from(vitalsObservations).where(and(
+    eq(vitalsObservations.id, outcome.id),
+    eq(vitalsObservations.userId, userId),
+  )).get();
+  if (!row) throw new Error("Observation could not be read after import");
+  return { status: outcome.status, record: fromRow(row) };
 }
 
 export function getObservations(db: FootonDb, userId: string, range: ObservationRange): Observation[] {

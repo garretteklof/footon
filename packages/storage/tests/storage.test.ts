@@ -5,7 +5,8 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { baselineStorage } from "../src/baseline";
-import { migrateDatabase, migrateStorage, openStorage, resolveDatabasePath, upsertUsers } from "../src/client";
+import { migrateDatabase, migrateStorage, openStorage, openStorageReadOnly, resolveDatabasePath, upsertUsers } from "../src/client";
+import { syncState } from "../src/sync-schema";
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -48,6 +49,23 @@ test("opening an absent production path fails without creating an empty database
   expect(existsSync(path)).toBe(false);
 });
 
+test("read-only storage permits queries and rejects writes", () => {
+  const path = join(temporaryDirectory(), "read-only.sqlite");
+  migrateStorage(path);
+  const writable = openStorage(path);
+  upsertUsers(writable.db, [{ id: "read-only-user", name: "Read Only", timezone: "UTC" }]);
+  writable.close();
+
+  const readonly = openStorageReadOnly(path);
+  try {
+    expect(readonly.db.select().from(syncState).all()).toEqual([]);
+    expect(() => upsertUsers(readonly.db, [{ id: "blocked-user", name: "Blocked", timezone: "UTC" }])).toThrow();
+    expect(readonly.sqlite.query("SELECT id FROM users").all()).toEqual([{ id: "read-only-user" }]);
+  } finally {
+    readonly.close();
+  }
+});
+
 test("Drizzle migrates an isolated in-memory database with shared tables and safe SQLite settings", () => {
   const storage = openStorage(":memory:");
   try {
@@ -61,6 +79,17 @@ test("Drizzle migrates an isolated in-memory database with shared tables and saf
     for (const table of ["vitals_observations", "athlete_profiles", "completed_activities"]) {
       expect(storage.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table)).toEqual({ name: table });
     }
+    expect(storage.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name='sync_state'").get()).toEqual({ name: "sync_state" });
+    upsertUsers(storage.db, [{ id: "sync-user", name: "Sync User", timezone: "UTC" }]);
+    storage.db.insert(syncState).values({
+      userId: "sync-user", provider: "garmin", dataset: "activities",
+      lastSuccessfulEnd: "2026-10-24", lastAttemptAt: "2026-10-24T12:00:00.000Z",
+      status: "complete", lastError: null,
+    }).run();
+    expect(storage.db.select().from(syncState).get()).toMatchObject({
+      userId: "sync-user", provider: "garmin", dataset: "activities",
+      lastSuccessfulEnd: "2026-10-24", status: "complete",
+    });
   } finally {
     storage.close();
   }
@@ -108,7 +137,7 @@ test("baseline stamps an existing schema then applies only later migrations", ()
   const migrated = openStorage(path);
   try {
     const migrationCount = migrated.sqlite.query<{ count: number }, []>("SELECT count(*) AS count FROM __drizzle_migrations").get()?.count;
-    expect(migrationCount).toBe(4);
+    expect(migrationCount).toBe(7);
     for (const table of ["users", "identities", "food_logs", "training_accounts"]) {
       expect(migrated.sqlite.query<{ count: number }, []>(`SELECT count(*) AS count FROM ${table}`).get()?.count).toBe(1);
     }
@@ -116,7 +145,7 @@ test("baseline stamps an existing schema then applies only later migrations", ()
       .toEqual({ id: "legacy-user", display_name: "Legacy User" });
     expect(migrated.sqlite.query("SELECT id, food_name, quantity_g FROM food_logs WHERE id='legacy-entry'").get())
       .toEqual({ id: "legacy-entry", food_name: "Apple", quantity_g: 50 });
-    for (const table of ["vitals_observations", "athlete_profiles", "completed_activities"]) {
+    for (const table of ["vitals_observations", "athlete_profiles", "completed_activities", "sync_state", "sync_attempts"]) {
       expect(migrated.sqlite.query<{ count: number }, []>(`SELECT count(*) AS count FROM ${table}`).get()?.count).toBe(0);
     }
     const indexes = [
@@ -125,15 +154,22 @@ test("baseline stamps an existing schema then applies only later migrations", ()
       "vitals_observations_source_key",
       "completed_activities_user_date",
       "completed_activities_source_key",
+      "sync_state_user_provider",
+      "sync_attempts_user_dataset_range",
+      "identities_garmin_user",
     ];
     for (const name of indexes) {
       expect(migrated.sqlite.query("SELECT name FROM sqlite_master WHERE type='index' AND name=?").get(name)).toEqual({ name });
     }
-    for (const table of ["vitals_observations", "athlete_profiles", "completed_activities"]) {
+    for (const table of ["vitals_observations", "athlete_profiles", "completed_activities", "sync_state", "sync_attempts"]) {
       const foreignKeys = migrated.sqlite.query<{ table: string; from: string; to: string }, []>(`PRAGMA foreign_key_list(${table})`).all();
       expect(foreignKeys).toContainEqual(expect.objectContaining({ table: "users", from: "user_id", to: "id" }));
     }
     expect(migrated.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name='training_refresh_state'").get()).not.toBeNull();
+    const activityColumns = migrated.sqlite.query<{ name: string }, []>("PRAGMA table_info(completed_activities)").all().map(row => row.name);
+    expect(activityColumns).toContain("moving_duration_seconds");
+    expect(activityColumns).toContain("average_heart_rate_bpm");
+    expect(activityColumns).toContain("max_heart_rate_bpm");
     expect(migrated.sqlite.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
     expect(migrated.sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(statSync(path).mode & 0o777).toBe(0o600);

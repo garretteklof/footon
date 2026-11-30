@@ -7,6 +7,7 @@ import {
   observationInputSchema,
   recordObservation,
   summarizeVitals,
+  upsertImportedObservation,
   updateManualObservation,
 } from "../src/index";
 
@@ -58,6 +59,39 @@ test("zero remains a measurement while absent observations and other users stay 
   expect(getObservations(db, "bob", { startDate: zero.localDate, endDate: zero.localDate })).toEqual([]);
   expect(summarizeVitals(db, "alice", { startDate: zero.localDate, endDate: zero.localDate }).metrics.fatigue).toMatchObject({ sampleCount: 1, mean: 0, status: "insufficient_data" });
   expect(summarizeVitals(db, "bob", { startDate: zero.localDate, endDate: zero.localDate }).metrics.fatigue).toMatchObject({ sampleCount: 0, mean: null, status: "insufficient_data" });
+});
+
+test("imported observations update provider revisions and leave manual entries untouched", () => {
+  const { db, sqlite } = fixture();
+  const input = {
+    metric: "resting_heart_rate" as const,
+    value: 52,
+    unit: "bpm" as const,
+    observedAt: "2026-10-20T12:00:00Z",
+    source: "garmin",
+    sourceKey: "rhr:2026-10-20",
+  };
+  const first = upsertImportedObservation(db, "alice", "America/Los_Angeles", input);
+  sqlite.query("UPDATE vitals_observations SET note = ? WHERE id = ?").run("Personal note", first.record.id);
+  const repeated = upsertImportedObservation(db, "alice", "America/Los_Angeles", input);
+  const revised = upsertImportedObservation(db, "alice", "America/Los_Angeles", {
+    ...input,
+    value: 50,
+    observedAt: "2026-10-20T13:00:00Z",
+  });
+  const manual = recordObservation(db, "alice", "America/Los_Angeles", {
+    metric: "resting_heart_rate", value: 55, unit: "bpm", observedAt: "2026-10-20T14:00:00Z",
+  });
+
+  expect(first.status).toBe("imported");
+  expect(repeated.status).toBe("unchanged");
+  expect(revised.status).toBe("updated");
+  expect(revised.record.id).toBe(first.record.id);
+  expect(revised.record).toMatchObject({ value: 50, observedAt: "2026-10-20T13:00:00.000Z", note: "Personal note" });
+  expect(getObservations(db, "alice", { startDate: "2026-10-20", endDate: "2026-10-20" })).toHaveLength(2);
+  expect(manual.source).toBe("manual");
+  expect(() => upsertImportedObservation(db, "alice", "UTC", { ...input, source: "manual" })).toThrow();
+  expect(() => upsertImportedObservation(db, "alice", "UTC", { ...input, sourceKey: undefined })).toThrow();
 });
 
 test("only the owning user can update or delete manually entered observations", () => {

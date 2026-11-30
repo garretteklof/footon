@@ -2,15 +2,18 @@ import { and, asc, eq, gte, lte } from "drizzle-orm";
 import type { FootonDb } from "@footon/storage";
 import * as z from "zod/v4";
 import { completedActivities } from "./db/athlete-schema";
-import { localDateAt, validateDate } from "./time";
+import { addDays, localDateAt, mondayOf, validateDate } from "./time";
 
 export const ACTIVITY_TYPES = ["run", "walk", "bike", "swim", "strength", "other"] as const;
 const sourceSchema = z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/);
 const activityBaseSchema = z.object({
   startedAt: z.string().datetime({ offset: true }),
   durationSeconds: z.number().int().positive().max(86400),
+  movingDurationSeconds: z.number().int().min(0).max(86400).optional(),
   distanceMeters: z.number().finite().min(0).max(1000000).optional(),
   elevationGainMeters: z.number().finite().min(0).max(100000).optional(),
+  averageHeartRateBpm: z.number().int().min(1).max(250).optional(),
+  maxHeartRateBpm: z.number().int().min(1).max(250).optional(),
   name: z.string().trim().min(1).max(200).optional(),
   source: sourceSchema.optional(),
   sourceKey: z.string().trim().min(1).max(200).optional(),
@@ -36,8 +39,11 @@ export type CompletedActivity = {
   localDate: string;
   timezone: string;
   durationSeconds: number;
+  movingDurationSeconds: number | null;
   distanceMeters: number | null;
   elevationGainMeters: number | null;
+  averageHeartRateBpm: number | null;
+  maxHeartRateBpm: number | null;
   name: string | null;
   source: string;
   sourceKey: string | null;
@@ -49,8 +55,11 @@ function fromRow(row: typeof completedActivities.$inferSelect): CompletedActivit
     activityType: row.activityType,
     startedAt: row.startedAt,
     durationSeconds: row.durationSeconds,
+    ...(row.movingDurationSeconds === null ? {} : { movingDurationSeconds: row.movingDurationSeconds }),
     ...(row.distanceMeters === null ? {} : { distanceMeters: row.distanceMeters }),
     ...(row.elevationGainMeters === null ? {} : { elevationGainMeters: row.elevationGainMeters }),
+    ...(row.averageHeartRateBpm === null ? {} : { averageHeartRateBpm: row.averageHeartRateBpm }),
+    ...(row.maxHeartRateBpm === null ? {} : { maxHeartRateBpm: row.maxHeartRateBpm }),
     ...(row.name === null ? {} : { name: row.name }),
     source: row.source,
     ...(row.sourceKey === null ? {} : { sourceKey: row.sourceKey }),
@@ -64,8 +73,11 @@ function fromRow(row: typeof completedActivities.$inferSelect): CompletedActivit
     localDate: row.localDate,
     timezone: row.timezone,
     durationSeconds: row.durationSeconds,
+    movingDurationSeconds: row.movingDurationSeconds,
     distanceMeters: row.distanceMeters,
     elevationGainMeters: row.elevationGainMeters,
+    averageHeartRateBpm: row.averageHeartRateBpm,
+    maxHeartRateBpm: row.maxHeartRateBpm,
     name: row.name,
     source: row.source,
     sourceKey: row.sourceKey,
@@ -94,8 +106,11 @@ export function recordCompletedActivity(
     localDate,
     timezone,
     durationSeconds: input.durationSeconds,
+    movingDurationSeconds: input.movingDurationSeconds ?? null,
     distanceMeters: input.distanceMeters ?? null,
     elevationGainMeters: input.elevationGainMeters ?? null,
+    averageHeartRateBpm: input.averageHeartRateBpm ?? null,
+    maxHeartRateBpm: input.maxHeartRateBpm ?? null,
     name: input.name ?? null,
     source,
     sourceKey,
@@ -113,17 +128,106 @@ export function recordCompletedActivity(
   throw new Error("Activity could not be recorded");
 }
 
-export function getCompletedActivities(db: FootonDb, userId: string, range: CompletedActivityRange): CompletedActivity[] {
+export type ImportedActivityResult = {
+  status: "imported" | "updated" | "unchanged";
+  record: CompletedActivity;
+};
+
+export function upsertImportedActivity(
+  db: FootonDb,
+  userId: string,
+  timezone: string,
+  rawInput: CompletedActivityInput,
+): ImportedActivityResult {
+  if (!userId.trim()) throw new Error("userId is required");
+  const input = completedActivityInputSchema.parse(rawInput);
+  if (!input.source || input.source === "manual" || !input.sourceKey) {
+    throw new Error("Imported activities require a non-manual source and sourceKey");
+  }
+  const startedAt = new Date(input.startedAt).toISOString();
+  const localDate = localDateAt(Date.parse(startedAt), timezone);
+  const values = {
+    userId,
+    activityType: input.activityType,
+    startedAt,
+    localDate,
+    timezone,
+    durationSeconds: input.durationSeconds,
+    movingDurationSeconds: input.movingDurationSeconds ?? null,
+    distanceMeters: input.distanceMeters ?? null,
+    elevationGainMeters: input.elevationGainMeters ?? null,
+    averageHeartRateBpm: input.averageHeartRateBpm ?? null,
+    maxHeartRateBpm: input.maxHeartRateBpm ?? null,
+    name: input.name ?? null,
+    source: input.source,
+    sourceKey: input.sourceKey,
+    note: input.note ?? null,
+  };
+  const outcome = db.transaction(tx => {
+    const existing = tx.select().from(completedActivities).where(and(
+      eq(completedActivities.userId, userId),
+      eq(completedActivities.source, input.source!),
+      eq(completedActivities.sourceKey, input.sourceKey!),
+    )).get();
+    if (!existing) {
+      const inserted = tx.insert(completedActivities).values({ id: crypto.randomUUID(), ...values })
+        .onConflictDoNothing().returning({ id: completedActivities.id }).get();
+      if (inserted) return { status: "imported" as const, id: inserted.id };
+      throw new Error("Activity could not be imported");
+    }
+    const updateValues = { ...values, note: input.note === undefined ? existing.note : input.note };
+    const fields: (keyof typeof values)[] = [
+      "activityType", "startedAt", "localDate", "timezone", "durationSeconds",
+      "movingDurationSeconds", "distanceMeters", "elevationGainMeters",
+      "averageHeartRateBpm", "maxHeartRateBpm", "name", "note",
+    ];
+    if (fields.every(field => existing[field] === updateValues[field])) {
+      return { status: "unchanged" as const, id: existing.id };
+    }
+    tx.update(completedActivities).set(updateValues).where(and(
+      eq(completedActivities.id, existing.id),
+      eq(completedActivities.userId, userId),
+      eq(completedActivities.source, input.source!),
+      eq(completedActivities.sourceKey, input.sourceKey!),
+    )).run();
+    return { status: "updated" as const, id: existing.id };
+  });
+  const row = db.select().from(completedActivities).where(eq(completedActivities.id, outcome.id)).get();
+  if (!row) throw new Error("Activity could not be read after import");
+  return { status: outcome.status, record: fromRow(row) };
+}
+
+export function getCompletedActivities(db: FootonDb, userId: string, range: CompletedActivityRange, limit?: number): CompletedActivity[] {
   const startDate = validateDate(range.startDate);
   const endDate = validateDate(range.endDate);
   if (startDate > endDate) throw new Error("startDate must not be after endDate");
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error("limit must be a positive integer");
   const conditions = [
     eq(completedActivities.userId, userId),
     gte(completedActivities.localDate, startDate),
     lte(completedActivities.localDate, endDate),
   ];
   if (range.activityType) conditions.push(eq(completedActivities.activityType, range.activityType));
-  return db.select().from(completedActivities).where(and(...conditions))
-    .orderBy(asc(completedActivities.startedAt), asc(completedActivities.activityType), asc(completedActivities.id)).all()
-    .map(fromRow);
+  const query = db.select().from(completedActivities).where(and(...conditions))
+    .orderBy(asc(completedActivities.startedAt), asc(completedActivities.activityType), asc(completedActivities.id));
+  return (limit === undefined ? query : query.limit(limit)).all().map(fromRow);
+}
+
+export function summarizeTrainingWeek(db: FootonDb, userId: string, timezone: string, weekOf = localDateAt(Date.now(), timezone)) {
+  const startDate = mondayOf(validateDate(weekOf));
+  const endDate = addDays(startDate, 6);
+  const runs = getCompletedActivities(db, userId, { startDate, endDate, activityType: "run" });
+  const distances = runs.flatMap(row => row.distanceMeters === null ? [] : [row.distanceMeters]);
+  const movingTimes = runs.flatMap(row => row.movingDurationSeconds === null ? [] : [row.movingDurationSeconds]);
+  return {
+    startDate, endDate, timezone,
+    runs: runs.length,
+    runDays: new Set(runs.map(row => row.localDate)).size,
+    garminRuns: runs.filter(row => row.source === "garmin").length,
+    elapsedSeconds: runs.reduce((sum, row) => sum + row.durationSeconds, 0),
+    knownDistanceMeters: distances.length ? distances.reduce((sum, meters) => sum + meters, 0) : null,
+    runsWithDistance: distances.length,
+    knownMovingSeconds: movingTimes.length ? movingTimes.reduce((sum, seconds) => sum + seconds, 0) : null,
+    runsWithMovingTime: movingTimes.length,
+  };
 }

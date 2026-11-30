@@ -9,6 +9,7 @@ on:
       - "packages/fuel/**"
       - "packages/blocks/**"
       - "packages/vitals/**"
+      - "packages/sync/**"
       - "mcp/**"
       - "tests/garmin-workspace.test.ts"
       - "package.json"
@@ -22,6 +23,7 @@ on:
       - "packages/fuel/**"
       - "packages/blocks/**"
       - "packages/vitals/**"
+      - "packages/sync/**"
       - "mcp/**"
       - "tests/garmin-workspace.test.ts"
       - "package.json"
@@ -42,13 +44,6 @@ jobs:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.3
+          bun-version: 1.4.4
       - run: bun install --frozen-lockfile
-      - run: bun run --filter @footon/garmin check
-      - run: bun run --filter @footon/storage lint
-      - run: bun run --filter @footon/fuel lint
-      - run: bun run --filter @footon/blocks lint
-      - run: bun run --filter @footon/vitals check
-      - run: bun run --filter @footon/mcp lint
-      - run: bun run typecheck
-      - run: bun run test
+      - run: bun run check

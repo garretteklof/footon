@@ -5,6 +5,7 @@ Bun monorepo for reusable nutrition, training, and physiology services, composed
 ## Packages and skills
 
 - [Garmin client](packages/garmin/README.md) — independent Garmin Connect API client.
+- [Garmin importer](packages/sync/README.md) — standalone Garmin-to-Blocks and Garmin-to-Vitals synchronization.
 - [Storage](packages/storage/README.md) — shared SQLite connection and Drizzle migrations.
 - [Fuel](packages/fuel/README.md) — nutrition, FoodData Central, and food logs.
 - [Blocks](packages/blocks/README.md) — training plans and Final Surge.
@@ -49,4 +50,10 @@ Install dependencies with `bun install`. Store application settings in the Git-i
 
 Start Hermes MCP with `bun run start:mcp`. The legacy `bun run start:fueld_b` command remains available for existing Hermes settings. MCP does not create the database or run migrations at startup. Set `FOOTON_DB_PATH` to use another database file.
 
-Run `bun run typecheck` and `bun run test` for workspace checks. Run a package's `check` script, where available, to run its local checks. Live external API tests remain disabled unless explicitly enabled.
+Run `bun run check` for the same workspace typechecks, lint, and tests used by CI. Live external API tests remain disabled unless explicitly enabled.
+
+## Garmin import
+
+The standalone importer runs without MCP. Read [the importer guide](packages/sync/README.md) for authentication, backfill, incremental sync, dry-run, supported data, and known Garmin response limits.
+
+Apply database migrations after a backup before the first import. Explicitly bind the authenticated Garmin account to the configured Footon athlete with `bun run garmin:sync -- bind --user <id>` before using `backfill` or `sync`.

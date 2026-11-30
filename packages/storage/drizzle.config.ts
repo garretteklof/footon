@@ -11,6 +11,7 @@ export default defineConfig({
     "../blocks/src/db/athlete-schema.ts",
     "../vitals/src/db/schema.ts",
     "./src/schema.ts",
+    "./src/sync-schema.ts",
   ],
   out: "./drizzle",
   dbCredentials: {

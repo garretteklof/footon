@@ -1,4 +1,5 @@
-import { index, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { index, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const users = sqliteTable("users", {
   id: text("id"),
@@ -16,4 +17,5 @@ export const identities = sqliteTable("identities", {
 }, table => [
   primaryKey({ columns: [table.platform, table.externalId] }),
   index("identities_user").on(table.userId),
+  uniqueIndex("identities_garmin_user").on(table.userId).where(sql`${table.platform} = 'garmin'`),
 ]);

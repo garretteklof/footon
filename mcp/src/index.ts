@@ -3,9 +3,9 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 import { loadConfig } from "./config";
 import { resolveTrustedSender } from "./identity";
-import { openStorage, upsertUsers } from "@footon/storage";
+import { getSyncFreshness, openStorage, upsertUsers } from "@footon/storage";
 import { FoodDataCentralClient, dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
-import { trainingPlan } from "@footon/blocks";
+import { ACTIVITY_TYPES, getAthleteProfile, getCompletedActivities, summarizeTrainingWeek, trainingPlan } from "@footon/blocks";
 import { getObservations, observationInputSchema, recordObservation, summarizeVitals, VITALS_METRICS } from "@footon/vitals";
 
 const config = loadConfig();
@@ -62,6 +62,35 @@ server.registerTool("refreshTrainingPlan", {
   description: "Refresh current and following training weeks for the trusted requesting iMessage sender.",
   inputSchema: z.object({}).strict(),
 }, (_args, ctx) => forSender(ctx, user => trainingPlan(db, user, "refresh")));
+
+server.registerTool("get_athlete_profile", {
+  description: "Read the trusted sender's running background, preferences, goals, personal records, and target races. Returns null if no profile is stored.",
+  inputSchema: z.object({}).strict(),
+}, (_args, ctx) => forSender(ctx, user => {
+  const profile = getAthleteProfile(db, user.id);
+  return profile ? withoutUserId(profile) : null;
+}));
+
+server.registerTool("get_completed_activities", {
+  description: "List the trusted sender's completed activity summaries, oldest first, for up to 90 inclusive local dates. Narrow the range if truncated. Does not return laps or match planned workouts.",
+  inputSchema: z.object({
+    startDate: z.iso.date(), endDate: z.iso.date(),
+    activityType: z.enum(ACTIVITY_TYPES).optional(), limit: z.number().int().min(1).max(100).default(50),
+  }).strict().refine(({ startDate, endDate }) => startDate <= endDate
+    && Temporal.PlainDate.compare(endDate, Temporal.PlainDate.from(startDate).add({ days: 89 })) <= 0,
+  "Choose an ordered range of at most 90 dates"),
+}, ({ limit, ...range }, ctx) => forSender(ctx, user => {
+  const rows = getCompletedActivities(db, user.id, range, limit + 1);
+  return { ...range, activities: rows.slice(0, limit).map(withoutUserId), truncated: rows.length > limit };
+}));
+
+server.registerTool("get_weekly_training_summary", {
+  description: "Summarize logged runs for the trusted sender's Monday–Sunday week, with known-value counts and Garmin activity query coverage for that week. Coverage does not establish that the device recorded every run.",
+  inputSchema: z.object({ weekOf: z.iso.date().optional() }).strict(),
+}, ({ weekOf }, ctx) => forSender(ctx, user => {
+  const week = summarizeTrainingWeek(db, user.id, user.timezone, weekOf);
+  return { ...week, garminSync: { activities: getSyncFreshness(db, user.id, "garmin", "activities", week) } };
+}));
 
 server.registerTool("search_foods", {
   description: "Search USDA FoodData Central by food name or phrase.",

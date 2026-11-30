@@ -7,6 +7,7 @@ import {
   getCompletedActivities,
   recordCompletedActivity,
   setAthleteProfile,
+  upsertImportedActivity,
 } from "../src/index";
 
 afterEach(closeFixtures);
@@ -26,6 +27,44 @@ test("athletic profiles store validated goals and records separately for each us
   expect(getAthleteProfile(x.db, x.bob)).toBeUndefined();
   expect(athleteProfileSchema.safeParse({ targetRaces: [{ name: "Invalid", event: "marathon", date: "2026-02-30" }] }).success).toBe(false);
   expect(athleteProfileSchema.safeParse({ personalRecords: [{ event: "10K", durationSeconds: 0 }] }).success).toBe(false);
+});
+
+test("imported activities distinguish inserts, unchanged repeats, and provider revisions", () => {
+  const x = fixture();
+  const input = {
+    activityType: "run" as const,
+    startedAt: "2026-10-20T15:00:00Z",
+    durationSeconds: 3600,
+    movingDurationSeconds: 3500,
+    distanceMeters: 10000,
+    averageHeartRateBpm: 140,
+    maxHeartRateBpm: 170,
+    source: "garmin",
+    sourceKey: "activity-42",
+  };
+  const first = upsertImportedActivity(x.db, x.alice, "America/Los_Angeles", input);
+  x.sqlite.query("UPDATE completed_activities SET note = ? WHERE id = ?").run("Personal note", first.record.id);
+  const repeated = upsertImportedActivity(x.db, x.alice, "America/Los_Angeles", input);
+  const revised = upsertImportedActivity(x.db, x.alice, "America/Los_Angeles", {
+    ...input,
+    durationSeconds: 3610,
+    distanceMeters: 10050,
+    averageHeartRateBpm: 142,
+  });
+  const manual = recordCompletedActivity(x.db, x.alice, "America/Los_Angeles", {
+    activityType: "run",
+    startedAt: input.startedAt,
+    durationSeconds: 1200,
+  });
+
+  expect(first.status).toBe("imported");
+  expect(repeated.status).toBe("unchanged");
+  expect(revised.status).toBe("updated");
+  expect(revised.record.id).toBe(first.record.id);
+  expect(revised.record).toMatchObject({ durationSeconds: 3610, distanceMeters: 10050, movingDurationSeconds: 3500, averageHeartRateBpm: 142, maxHeartRateBpm: 170, note: "Personal note" });
+  expect(manual.source).toBe("manual");
+  expect(getCompletedActivities(x.db, x.alice, { startDate: "2026-10-20", endDate: "2026-10-20" })).toHaveLength(2);
+  expect(() => upsertImportedActivity(x.db, x.alice, "UTC", { ...input, source: "manual" })).toThrow();
 });
 
 test("completed activities normalize local dates, deduplicate imports, and isolate users", () => {

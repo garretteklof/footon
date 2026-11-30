@@ -137,6 +137,7 @@ export interface DailyEventsData {
 /** One night of `getSleepDaily`. */
 export interface SleepDailyEntry {
   calendarDate?: string;
+  values?: { totalSleepTimeInSeconds?: number | null; [key: string]: unknown };
   [key: string]: unknown;
 }
 
@@ -181,5 +182,6 @@ export interface DailyStatsEntry {
 
 /** `getHrvDataRange`'s response. */
 export interface HrvDataRange {
+  hrvSummaries?: { calendarDate?: string; lastNightAvg?: number | null; [key: string]: unknown }[];
   [key: string]: unknown;
 }
