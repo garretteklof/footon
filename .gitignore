@@ -14,3 +14,4 @@ packages/storage/db/*.sqlite*
 dist
 .superpowers
 docs
+garrett.json
