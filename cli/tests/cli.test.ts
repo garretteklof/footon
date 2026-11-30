@@ -33,8 +33,8 @@ test("single athlete onboarding needs no settings, provider, or messaging identi
   expect(call().code).not.toBe(0);
   success(call("init", "--json"));
   success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
-  success(call("profile", "goal", "add", "--description", "Finish a 10K", "--json"));
-  expect(success(call("profile", "show", "--json"))).toMatchObject({ goals: [{ description: "Finish a 10K" }] });
+  success(call("athlete", "goal", "add", "--description", "Finish a 10K", "--json"));
+  expect(success(call("athlete", "show", "--json"))).toMatchObject({ goals: [{ description: "Finish a 10K" }] });
   success(call("training", "add", "--type", "run", "--at", "2026-01-05T13:00:00Z", "--duration", "1700", "--distance", "5000", "--json"));
   expect(success(call("training", "week", "--week-of", "2026-01-07", "--json"))).toMatchObject({ runs: 1, knownDistanceMeters: 5000 });
   success(call("vitals", "add", "--metric", "fatigue", "--value", "0", "--unit", "score_0_10", "--json"));
@@ -42,10 +42,48 @@ test("single athlete onboarding needs no settings, provider, or messaging identi
   expect(success(call("doctor", "--json"))).toMatchObject({ database: { status: "ready" }, integrations: { fdc: "not_configured" } });
   expect(existsSync(join(home, "settings.json"))).toBe(false);
   success(call("athlete", "add", "--id", "sam", "--name", "Sam", "--timezone", "UTC", "--json"));
-  expect(call("profile", "show", "--json").stderr).toContain("--athlete");
-  expect(success(call("profile", "show", "--athlete", "sam", "--json"))).toBeNull();
+  expect(call("athlete", "show", "--json").stderr).toContain("--athlete");
+  expect(success(call("athlete", "show", "--athlete", "sam", "--json"))).toEqual({
+    id: "sam", name: "Sam", timezone: "UTC", runningBackground: null, trainingPreferences: [],
+    goals: [], personalRecords: [], targetRaces: [],
+  });
   expect(call("athlete", "remove", "--athlete", "alex", "--json").code).not.toBe(0);
   expect(success(call("athlete", "show", "--athlete", "alex", "--json"))).toMatchObject({ id: "alex" });
+});
+
+test("athlete commands own personal details, background, preferences, goals, records, and races", () => {
+  const { call } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  expect(success(call("athlete", "show", "--json"))).toEqual({
+    id: "alex", name: "Alex", timezone: "UTC", runningBackground: null, trainingPreferences: [],
+    goals: [], personalRecords: [], targetRaces: [],
+  });
+
+  success(call("athlete", "edit", "--name", "Alex Runner", "--timezone", "America/Chicago", "--background", "Recreational runner", "--preferences", "Mornings; Trails", "--json"));
+  expect(success(call("athlete", "show", "--json"))).toMatchObject({
+    name: "Alex Runner", timezone: "America/Chicago", runningBackground: "Recreational runner", trainingPreferences: ["Mornings", "Trails"],
+  });
+  const empty = call("athlete", "edit", "--json");
+  expect(empty.code).toBe(1);
+  expect(empty.stderr).toContain("--name");
+
+  success(call("athlete", "goal", "add", "--description", "Finish a 10K", "--target-date", "2026-05-10", "--json"));
+  success(call("athlete", "pr", "add", "--event", "10K", "--seconds", "3000", "--on", "2026-04-01", "--json"));
+  success(call("athlete", "race", "add", "--name", "Spring Classic", "--event", "10K", "--date", "2026-05-10", "--goal-seconds", "2950", "--json"));
+  expect(success(call("athlete", "goal", "list", "--json"))).toEqual([{ index: 1, description: "Finish a 10K", targetDate: "2026-05-10" }]);
+  expect(success(call("athlete", "pr", "list", "--json"))).toEqual([{ index: 1, event: "10K", durationSeconds: 3000, achievedOn: "2026-04-01" }]);
+  expect(success(call("athlete", "race", "list", "--json"))).toEqual([{ index: 1, name: "Spring Classic", event: "10K", date: "2026-05-10", goalTimeSeconds: 2950 }]);
+
+  for (const group of ["goal", "pr", "race"]) success(call("athlete", group, "remove", "--index", "1", "--yes", "--json"));
+  expect(success(call("athlete", "show", "--json"))).toMatchObject({ goals: [], personalRecords: [], targetRaces: [] });
+
+  success(call("athlete", "edit", "--background", "", "--preferences", "", "--json"));
+  expect(success(call("athlete", "show", "--json"))).toMatchObject({ runningBackground: null, trainingPreferences: [] });
+
+  expect(call("profile", "show", "--json").code).toBe(1);
+  expect(call("profile", "show", "--json").stderr).toContain("Unknown command: profile show");
+  expect(success(call("identity", "list", "--athlete", "alex", "--json"))).toEqual([]);
 });
 
 test("real PTY first run and cancellation", () => {
@@ -121,20 +159,23 @@ test("help lists immediate children and only applicable command flags", () => {
   expect(root.stdout).not.toContain("garmin backfill");
   expect(root.stdout).not.toContain("\x1b");
   expect(Math.max(...root.stdout.split("\n").map(line => Bun.stringWidth(line)))).toBeLessThanOrEqual(48);
-  expect(call("profile", "--help").stdout).toContain("goal");
-  expect(call("profile", "--help").stdout).not.toContain("--description");
-  expect(call("profile", "goal", "--help").stdout).toContain("remove");
-  const leaf = call("profile", "goal", "add", "--help").stdout;
+  expect(call("athlete", "--help").stdout).toContain("goal");
+  expect(call("athlete", "--help").stdout).toContain("pr");
+  expect(call("athlete", "--help").stdout).not.toContain("--description");
+  expect(call("athlete", "goal", "--help").stdout).toContain("remove");
+  expect(call("profile", "--help").code).toBe(1);
+  const leaf = call("athlete", "goal", "add", "--help").stdout;
   expect(leaf).toContain("--description");
   expect(leaf).toContain("--athlete ID");
   expect(leaf).toContain("Examples");
+  expect(call("athlete", "edit", "--help").stdout).toContain("--background");
   expect(call("food", "search", "--help").stdout).not.toContain("--athlete");
   expect(call("athlete", "use", "--help").stdout).toContain("[ID]");
   expect(call("doctor", "--live", "fdc", "--athlete", "alex").code).toBe(1);
   expect(call("food", "search", "--athlete", "alex", "--help").code).toBe(1);
   expect(call("init", "--athlete", "alex").code).toBe(1);
   expect(call("athlete", "use", "--athlete", "alex").code).toBe(1);
-  for (const scope of [[], ["profile"], ["athlete", "show"]]) {
+  for (const scope of [[], ["athlete"], ["athlete", "show"]]) {
     const invalid = call("--json", ...scope, "--help");
     expect(invalid.code).toBe(1);
     expect(JSON.parse(invalid.stdout)).toEqual({ success: false, error: "--json is for command results; omit it for help" });
@@ -148,9 +189,9 @@ test("CLI athlete preference persists, overrides do not write it, and clearing l
   expect(call("athlete", "use", "--json").code).toBe(1);
   expect(success(call("athlete", "use", "alex", "--json"))).toMatchObject({ active: { id: "alex" } });
   expect(success(call("athlete", "show", "--json"))).toMatchObject({ id: "alex" });
-  expect(call("profile", "show").stdout).toContain("Active athlete: Alex Runner (alex)");
+  expect(call("athlete", "show").stdout).toContain("Active athlete: Alex Runner (alex)");
   expect(success(call("athlete", "show", "--athlete", "sam", "--json"))).toMatchObject({ id: "sam" });
-  expect(call("profile", "show", "--athlete", "sam").stdout).toContain("Athlete override: Sam Runner (sam)");
+  expect(call("athlete", "show", "--athlete", "sam").stdout).toContain("Athlete override: Sam Runner (sam)");
   expect(success(call("athlete", "current", "--json"))).toMatchObject({ active: { id: "alex" } });
   expect(call("athlete", "use", "missing", "--json").code).toBe(1);
   success(call("provider", "fdc", "set", "--json"));
@@ -164,7 +205,7 @@ test("CLI athlete preference persists, overrides do not write it, and clearing l
   try { db.exec("DELETE FROM users WHERE id='alex'"); } finally { db.close(); }
   expect(success(call("athlete", "current", "--json"))).toEqual({ active: null, staleId: "alex" });
   expect(success(call("athlete", "show", "--json"))).toMatchObject({ id: "sam" });
-  expect(call("profile", "show").stdout).toContain("Saved athlete alex no longer exists");
+  expect(call("athlete", "show").stdout).toContain("Saved athlete alex no longer exists");
   success(call("athlete", "use", "sam", "--json"));
   success(call("athlete", "remove", "--yes", "--json"));
   expect(success(call("athlete", "current", "--json"))).toEqual({ active: null });

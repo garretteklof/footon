@@ -20,7 +20,8 @@ The guided flow initializes SQLite, creates the first athlete, and offers option
 ```sh
 footon init --json
 footon athlete add --id alex --name Alex --timezone America/Chicago --json
-footon profile goal add --description 'Finish a 10K' --json
+footon athlete goal add --description 'Finish a 10K' --json
+footon athlete show --json
 footon training add --type run --at 2026-10-05T07:15:00-05:00 --duration 1800 --distance 5000 --json
 footon training week --week-of 2026-10-05 --json
 footon vitals add --metric fatigue --value 3 --unit score_0_10 --json
@@ -32,7 +33,8 @@ Run `footon --help` for the command list or `footon <group or command> --help` f
 | Commands | Purpose |
 | --- | --- |
 | `init`, `db status`, `db migrate`, `doctor` | Initialize explicitly; inspect migration and integration state. |
-| `athlete`, `identity`, `profile` | Manage athletes, optional BlueBubbles mappings, background, goals, PRs, and target races. |
+| `athlete` | Create and select athletes; show and edit the profile, background, goals, PRs, and target races. |
+| `identity` | Manage optional trusted BlueBubbles sender mappings. |
 | `training` | Record and list completed activities, summarize runs, and optionally read the Final Surge plan. |
 | `food` | Search and log USDA foods; correct and summarize local records. Search, new records, and changing a food selection require USDA credentials; existing records and quantity/time corrections do not. |
 | `vitals` | Record, correct, list, and summarize observations; imported rows cannot be edited as manual records. |

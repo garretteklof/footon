@@ -112,7 +112,7 @@ async function interactiveCommand(command: Command) {
       if (input || field.required) flags[field.name] = field.clearable && input === ":clear" ? "" : input;
     }
   }
-  if (command.name === "profile edit" && flags.background === undefined && flags.preferences === undefined) return;
+  if (command.name === "athlete edit" && flags.name === undefined && flags.timezone === undefined && flags.background === undefined && flags.preferences === undefined) return;
   if (command.athlete === "diagnostic" && (flags.live === "garmin" || flags.live === "final-surge")) await pickIfNeeded(flags);
   const remote = /^(training plan|food (search|log)|garmin (bind|sync|backfill))$/.test(command.name) || !!flags.live;
   const progress = remote ? ui.spinner() : undefined;
@@ -151,7 +151,7 @@ async function interactive() {
       }
     }
     if (take(await ui.confirm({ message: "Set up your profile now?", initialValue: false }))) {
-      try { await interactiveCommand(commands.find(c => c.name === "profile edit")!); }
+      try { await interactiveCommand(commands.find(c => c.name === "athlete edit")!); }
       catch (error) { if (!(error instanceof Cancelled)) throw error; }
     }
     if (take(await ui.confirm({ message: "Configure a provider now?", initialValue: false }))) {

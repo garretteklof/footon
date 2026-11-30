@@ -7,12 +7,11 @@ const topics: Record<string, string> = {
   init: "Initialize local storage",
   db: "Database status and migrations",
   doctor: "Local readiness and provider checks",
-  athlete: "Athlete records and active selection",
+  athlete: "Athlete profile, goals, records, races, and active selection",
   identity: "Trusted sender mappings",
-  profile: "Running background, goals, records, and races",
-  "profile goal": "Training goals",
-  "profile pr": "Personal records",
-  "profile race": "Target races",
+  "athlete goal": "Training goals",
+  "athlete pr": "Personal records",
+  "athlete race": "Target races",
   training: "Completed training and plans",
   food: "Nutrition and food logs",
   vitals: "Physiological observations and trends",
@@ -81,7 +80,7 @@ const sample: Record<string, string> = {
   date: "2026-05-10", description: "'Finish a 10K'", index: "1", sender: "+15551230000", query: "oats", "fdc-id": "123", grams: "40",
   entry: "RECORD_ID",
 };
-const additions: Record<string, string> = { "athlete edit": "--name 'Alex Runner'", "profile edit": "--background 'Recreational runner'", "food edit": "--grams 40", "vitals edit": "--value 3" };
+const additions: Record<string, string> = { "athlete edit": "--name 'Alex Runner'", "food edit": "--grams 40", "vitals edit": "--value 3" };
 function leafExample(command: Command) {
   const args = command.fields.flatMap(f => f.name === "yes" ? ["--yes"] : f.required ? [`--${f.name} ${sample[f.name] ?? f.choices?.[0] ?? "VALUE"}`] : []);
   if (command.argument) args.unshift(sample[command.argument.name] ?? "VALUE");

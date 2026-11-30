@@ -70,24 +70,31 @@ with tempfile.TemporaryDirectory(prefix="footon-pty-onboard-") as home:
         ("Display name", b"Casey Runner\r"),
         ("IANA timezone", b"America/Chicago\r"),
         ("Set up your profile now?", b"\x1b[D\r"),
+        ("Display name", b"\r"),
+        ("IANA timezone", b"\r"),
         ("Running background", b"\r"),
         ("Semicolon-separated preferences", b"\r"),
         ("Configure a provider now?", b"\r"),
         ("Main menu", b"\x03"),
     ])
     check = subprocess.check_output([*executable,"athlete","show","--json"], env=dict(base_env,FOOTON_HOME=home), text=True)
-    assert json.loads(check) == {"id":"casey","name":"Casey Runner","timezone":"America/Chicago"}
+    assert json.loads(check) == {
+        "id":"casey","name":"Casey Runner","timezone":"America/Chicago",
+        "runningBackground":None,"trainingPreferences":[],"goals":[],"personalRecords":[],"targetRaces":[],
+    }
     assert not (Path(home) / "settings.json").exists()
     env = dict(base_env, FOOTON_HOME=home)
-    subprocess.run([*executable,"profile","edit","--background","Old background", "--preferences", "Keep this"], env=env, check=True, capture_output=True)
+    subprocess.run([*executable,"athlete","edit","--background","Old background", "--preferences", "Keep this"], env=env, check=True, capture_output=True)
     interactive(home, [
-        ("Main menu", b"\x1b[B" * 4 + b"\r"),
-        ("Edit profile background", b"Edit profile background\r"),
+        ("Main menu", b"\x1b[B" * 2 + b"\r"),
+        ("Choose a command · athlete", b"background\r"),
+        ("Display name", b"\r"),
+        ("IANA timezone", b"\r"),
         ("Running background", b":clear\r"),
         ("Semicolon-separated preferences", b"\r"),
         ("Main menu", b"\x03"),
     ])
-    profile = json.loads(subprocess.check_output([*executable,"profile","show","--json"], env=env, text=True))
+    profile = json.loads(subprocess.check_output([*executable,"athlete","show","--json"], env=env, text=True))
     assert profile["runningBackground"] is None and profile["trainingPreferences"] == ["Keep this"]
     subprocess.run([*executable,"athlete","add","--id","sam","--name","Sam Runner","--timezone","UTC"], env=env, check=True, capture_output=True)
     interactive(home, [("Select an athlete", b"Sam\r")], ("athlete", "use"))
@@ -97,8 +104,8 @@ with tempfile.TemporaryDirectory(prefix="footon-pty-onboard-") as home:
     interactive(home, [("Select an athlete", b"\x03")], ("athlete", "use"))
     assert json.loads(subprocess.check_output([*executable,"athlete","current","--json"], env=env, text=True)) == active
     sgr = re.compile(r"\x1b\[[0-9;]*m")
-    colored = interactive(home, [], ("profile", "goal", "add", "--help"), columns=42)
-    plain = interactive(home, [], ("profile", "goal", "add", "--help"), columns=42, no_color=True)
+    colored = interactive(home, [], ("athlete", "goal", "add", "--help"), columns=42)
+    plain = interactive(home, [], ("athlete", "goal", "add", "--help"), columns=42, no_color=True)
     assert sgr.search(colored) and not sgr.search(plain)
     assert all(len(line) <= 42 for line in plain.splitlines()), plain
     plain_picker = interactive(home, [("Select an athlete", b"\x03")], ("athlete", "use"), no_color=True)

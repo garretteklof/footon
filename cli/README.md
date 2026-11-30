@@ -4,12 +4,24 @@ Run `footon` in a terminal for the guided menu, or add a command for scriptable 
 
 ```sh
 footon --help
-footon profile --help
-footon profile goal --help
-footon profile goal add --help
+footon athlete --help
+footon athlete goal --help
+footon athlete goal add --help
 ```
 
 Group help lists immediate children; command help lists accepted options and an example. Athlete-scoped commands show whose records they use. Application-wide commands such as `init`, `athlete list`, `food search`, and `provider fdc set` do not accept `--athlete`. `doctor --athlete ID` targets the selected athlete's local and supported integration checks; the application-wide `doctor --live fdc` does not take it.
+
+## Athlete profile
+
+```sh
+footon athlete show                    # athlete, background, preferences, goals, PRs, races
+footon athlete edit --background 'Recreational runner' --preferences 'Mornings; Trails'
+footon athlete goal add --description 'Finish a 10K'
+footon athlete pr add --event 10K --seconds 3000
+footon athlete race add --name 'Spring Classic' --event 10K --date 2026-05-10
+```
+
+`athlete show` returns the complete profile with unrecorded values as `null` or empty lists. `athlete edit` also changes `--name` and `--timezone`; blank leaves a value unchanged and `:clear` erases it in the interactive prompts. Goals, personal records, and target races list, add, and remove under `athlete goal`, `athlete pr`, and `athlete race`. Trusted sender mappings stay under `identity` and are separate from these records.
 
 ## Active athlete
 

@@ -122,13 +122,16 @@ function profile(db: FootonDb, user: Athlete): AthleteProfileInput {
   const row = getAthleteProfile(db, user.id);
   if (!row) return emptyProfile;
   const { runningBackground, trainingPreferences, goals, personalRecords, targetRaces } = row;
-  return { runningBackground, trainingPreferences, goals, personalRecords, targetRaces };
+  return { runningBackground: runningBackground ?? null, trainingPreferences, goals, personalRecords, targetRaces };
 }
-function profileList<K extends "goals" | "personalRecords" | "targetRaces">(label: string, key: K, fields: Field[], make: (flags: Flags) => NonNullable<AthleteProfileInput[K]>[number]): Command[] {
+function athleteView(db: FootonDb, user: Athlete) { return { ...user, ...profile(db, user) }; }
+const listNames = { goal: ["training goal", "training goals"], pr: ["personal record", "personal records"], race: ["target race", "target races"] } as const;
+function profileList<K extends "goals" | "personalRecords" | "targetRaces">(label: keyof typeof listNames, key: K, fields: Field[], make: (flags: Flags) => NonNullable<AthleteProfileInput[K]>[number]): Command[] {
+  const [noun, plural] = listNames[label];
   return [
-    scoped(`profile ${label} list`, `List profile ${label} entries`, [], false, (db, u) => (profile(db,u)[key] ?? []).map((item,index) => ({ index: index+1, ...item }))),
-    scoped(`profile ${label} add`, `Add a profile ${label} entry`, fields, true, (db,u,f) => db.transaction(tx => { const p=profile(tx,u); return setAthleteProfile(tx,u.id,{ ...p,[key]:[...(p[key] ?? []),make(f)] }); })),
-    scoped(`profile ${label} remove`, `Remove a profile ${label} entry by list index`, [field("index","Entry number",true),confirm], true, (db,u,f) => db.transaction(tx => {
+    scoped(`athlete ${label} list`, `List ${plural}`, [], false, (db, u) => (profile(db,u)[key] ?? []).map((item,index) => ({ index: index+1, ...item }))),
+    scoped(`athlete ${label} add`, `Add a ${noun}`, fields, true, (db,u,f) => db.transaction(tx => { const p=profile(tx,u); return setAthleteProfile(tx,u.id,{ ...p,[key]:[...(p[key] ?? []),make(f)] }); })),
+    scoped(`athlete ${label} remove`, `Remove a ${noun} by list index`, [field("index","Entry number",true),confirm], true, (db,u,f) => db.transaction(tx => {
       yes(f); const p=profile(tx,u); const list=p[key] ?? []; const pos=integer(f,"index",1,list.length)-1;
       return setAthleteProfile(tx,u.id,{ ...p,[key]:list.filter((_item,index) => index!==pos) });
     })),
@@ -160,11 +163,15 @@ export const commands: Command[] = [
   },
   cmd("athlete current", "Show the saved active athlete", [], () => savedAthleteId() ? withDb(false, activeAthlete) : { active: null }),
   cmd("athlete clear", "Clear only the saved active athlete", [], () => { saveAthleteId(); return { active: null }; }),
-  scoped("athlete show", "Show the selected athlete", [], false, (_db,u) => u),
-  scoped("athlete edit", "Update an athlete name or timezone", [opts.name,opts.tz], true, (db,u,f) => {
-    const name=value(f,"name"), timezone=value(f,"timezone"); if (name===undefined && timezone===undefined) throw new Error("Provide --name or --timezone");
-    return updateAthlete(db,u.id,{ name:name??u.name,timezone:timezone??u.timezone });
-  }),
+  scoped("athlete show", "Show the athlete's complete profile", [], false, (db,u) => athleteView(db,u)),
+  scoped("athlete edit", "Update the athlete's name, timezone, running background, and preferences", [opts.name,opts.tz,{ ...field("background", "Running background"), clearable: true },{ ...field("preferences", "Semicolon-separated preferences"), clearable: true }], true, (db,u,f) => db.transaction(tx => {
+    const name=value(f,"name"), timezone=value(f,"timezone"), background=value(f,"background"), preferences=value(f,"preferences");
+    if (name===undefined && timezone===undefined && background===undefined && preferences===undefined) throw new Error("Provide --name, --timezone, --background, or --preferences");
+    const updated = name===undefined && timezone===undefined ? u : updateAthlete(tx,u.id,{ name:name??u.name,timezone:timezone??u.timezone });
+    if (background!==undefined || preferences!==undefined) setAthleteProfile(tx,u.id,{ ...profile(tx,updated),
+      ...(background!==undefined?{runningBackground:background||null}:{}), ...(preferences!==undefined?{trainingPreferences:preferences.split(";").map(s=>s.trim()).filter(Boolean)}:{}) });
+    return athleteView(tx, updated);
+  })),
   scoped("athlete remove", "Permanently remove an athlete and their data", [confirm], true, async (db,u,f) => {
     yes(f);
     const settings = loadSettings();
@@ -184,12 +191,6 @@ export const commands: Command[] = [
   scoped("identity list", "List trusted BlueBubbles sender mappings", [], false, (db,u) => listSenderMappings(db,u.id)),
   scoped("identity add", "Map a verified BlueBubbles sender", [opts.sender], true, (db,u,f) => addSenderMapping(db,u.id,need(f,"sender"))),
   scoped("identity remove", "Remove a BlueBubbles mapping", [opts.sender,confirm], true, (db,u,f) => { yes(f); return { removed:removeSenderMapping(db,u.id,need(f,"sender")) }; }),
-  scoped("profile show", "Show the athlete profile", [], false, (db,u) => getAthleteProfile(db,u.id)??null),
-  scoped("profile edit", "Edit profile background and preferences", [{ ...field("background", "Running background"), clearable: true }, { ...field("preferences", "Semicolon-separated preferences"), clearable: true }], true, (db,u,f) => db.transaction(tx => {
-    const p=profile(tx,u), background=value(f,"background"), preferences=value(f,"preferences");
-    if (background===undefined && preferences===undefined) throw new Error("Provide --background or --preferences");
-    return setAthleteProfile(tx,u.id,{...p,...(background!==undefined?{runningBackground:background||null}:{}),...(preferences!==undefined?{trainingPreferences:preferences.split(";").map(s=>s.trim()).filter(Boolean)}:{})});
-  })),
   ...profileList("goal","goals",[field("description","Goal",true),field("target-date","Target date")],f=>({ description:need(f,"description"),targetDate:value(f,"target-date") })),
   ...profileList("pr","personalRecords",[field("event","Event",true),field("seconds","Time in seconds",true),field("on","Date achieved")],f=>({ event:need(f,"event"),durationSeconds:num(f,"seconds")!,achievedOn:value(f,"on") })),
   ...profileList("race","targetRaces",[ {...opts.name,required:true},field("event","Event",true),{...opts.day,required:true},field("goal-seconds","Goal time in seconds")],f=>({ name:need(f,"name"),event:need(f,"event"),date:date(need(f,"date")),goalTimeSeconds:num(f,"goal-seconds") })),
