@@ -111,3 +111,10 @@ export async function trainingPlan(
     workouts: (JSON.parse(latest?.snapshot ?? "[]") as Workout[]).filter(workout => workout.date >= start && workout.date <= end),
   };
 }
+
+/** Read provider access without updating the plan cache. */
+export async function checkFinalSurge(db: FootonDb, user: TrainingUser, http: typeof fetch = fetch) {
+  if (!user.training) throw new Error("Final Surge is not configured for this athlete");
+  const today = localDateAt(Date.now(), user.timezone);
+  await finalSurge.getWorkouts(user, getAccount(db, user.id)?.accountId ?? null, today, today, http);
+}

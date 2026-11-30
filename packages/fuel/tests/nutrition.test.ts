@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { migrateDatabase, openStorage, upsertUsers, type StorageConnection } from "@footon/storage";
+import { migrateDatabase, openStorage, addAthlete, type StorageConnection } from "@footon/storage";
 import { logFood, updateEntry, deleteEntry, dailySummary } from "../src/nutrition";
 import { FoodDataCentralClient } from "../src/food-data-central";
 import { utcRangeForLocalDay } from "../src/time";
@@ -14,7 +14,7 @@ function fixture() {
     { id: "user-1", name: "Alice", phone: "+12125550101", timezone: "America/Los_Angeles", training: { provider: "final-surge", email: "a", password: "pw" } },
     { id: "user-2", name: "Bob", phone: "+14155550102", timezone: "UTC", training: { provider: "final-surge", email: "b", password: "pw" } },
   ];
-  upsertUsers(storage.db, users);
+  for (const user of users) addAthlete(storage.db, user);
   const db = storage.db;
   const alice = users[0].id, bob = users[1].id;
   const state = { calls: 0, calories: 100, fail: false, wrongId: false };

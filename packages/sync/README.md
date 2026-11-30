@@ -1,62 +1,24 @@
 # Garmin sync
 
-`@footon/sync` runs the Garmin importer. It uses `@footon/garmin` to read Garmin Connect. It sends activity records to Blocks and daily measurements to Vitals. It does not use MCP.
+`@footon/sync` is a reusable importer. It reads Garmin through `@footon/garmin`, writes activities to Blocks and measurements to Vitals, and records import coverage in Storage. It has no executable or Hermes dependency. Use Footon's CLI for account authentication, binding, and imports.
 
-## Set up
+## Setup and commands
 
-The importer reads user IDs, names, and time zones from the root `config.local.json`. It does not read or print credentials from that file. Set `FOOTON_CONFIG_PATH` to use another file.
-
-The importer uses the shared database at `packages/storage/db/foot.sqlite`. Set `FOOTON_DB_PATH` to use another database. It does not create a database or run migrations. Back up the database, then run `bun run db:migrate` before the first import. Migration `0006_sync-coverage-and-garmin-binding.sql` adds dated import evidence and enforces one Garmin account per Footon athlete.
-
-The Garmin client stores tokens under `~/.garmints` by default. Its token file and directory use owner-only permissions. For more than one configured user, pass a separate `--token-path` for each Garmin account.
-
-## Authenticate
-
-Set `GARMIN_EMAIL` and `GARMIN_PASSWORD` in the process environment. Do not put them in command arguments or source files. Then run:
+Initialize Footon and create an athlete first. In the examples, omit `--athlete alex` when the database has exactly one athlete.
 
 ```sh
-bun run garmin:sync -- auth --user <footon-user-id>
+footon garmin auth --athlete alex
+footon garmin bind --athlete alex
+footon garmin backfill --athlete alex --from 2026-10-01 --to 2026-10-07
+footon garmin sync --athlete alex --days 14
+footon garmin coverage --athlete alex --from 2026-10-01 --to 2026-10-07 --json
 ```
 
-The command asks for an MFA code when Garmin requires one. It reads from `/dev/tty` if standard input is not interactive and exits with a clear error when no terminal is available. It does not print account credentials or tokens.
+`auth` prompts for credentials without printing them. For non-interactive credentials, inject `GARMIN_EMAIL` and `GARMIN_PASSWORD` into the process environment. MFA requires a terminal, including when credentials were supplied through the environment. To renew an unusable saved login, use `auth --replace`; a successful replacement for a bound athlete must match the existing account. Tokens are scoped to the athlete under `FOOTON_HOME`, not found through the default Garmin client path.
 
-## Bind the authenticated account
+`bind` verifies the authenticated Garmin profile and associates it with the athlete in SQLite. It refuses to reassign a binding or bind the same account to another athlete. Imports verify the binding again before requesting datasets. Earlier imported data cannot establish a binding.
 
-Before the first import after upgrading, run the command below with the token store belonging to the selected athlete. This fetches the authenticated Garmin profile ID and records it in the shared database. Existing tokens can be used without logging in again. The same binding can be repeated safely; an account already bound to another athlete, or an athlete already bound to a different account, is rejected. Every import, including dry-run, rechecks the binding before requesting datasets.
-
-```sh
-bun run garmin:sync -- bind --user <footon-user-id> [--token-path <path>]
-```
-
-No binding can be inferred from old imports. Check their attribution separately if a token store may have been mixed up. There is no automatic rebind or historical reassignment.
-
-## Import data
-
-Run a historical backfill with an inclusive date range. Prefer separate, bounded ranges for long histories:
-
-```sh
-bun run garmin:sync -- backfill --user <footon-user-id> --from 2026-01-01 --to 2026-10-24
-```
-
-Run an incremental sync with a seven-day lookback:
-
-```sh
-bun run garmin:sync -- sync --user <footon-user-id>
-```
-
-Set a different lookback when needed:
-
-```sh
-bun run garmin:sync -- sync --user <footon-user-id> --days 14
-```
-
-Add `--dry-run` to a backfill or sync command to read and validate Garmin data without changing the database. Dry-run uses a read-only SQLite connection and an in-memory copy of saved tokens.
-
-For multiple users, specify the account's token path on each command:
-
-```sh
-bun run garmin:sync -- sync --user <footon-user-id> --token-path ~/.garmints/account-name
-```
+Backfill dates are inclusive; prefer short ranges for long histories. Incremental sync defaults to seven lookback days and revisits earlier uncovered windows. `--dry-run` contacts Garmin but uses a read-only SQLite connection and in-memory tokens. `coverage` is local and does not require tokens. No automatic job is installed.
 
 ## Imported data
 

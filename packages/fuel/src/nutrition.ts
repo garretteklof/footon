@@ -49,7 +49,7 @@ export async function logFood(db: FootonDb, foods: FoodDataCentralClient, input:
   return { logId, food, quantityG: input.quantityG, consumedAt: consumedAt.toISOString(), nutrientsPer100g };
 }
 
-export async function updateEntry(db: FootonDb, foods: FoodDataCentralClient, input: {
+export async function updateEntry(db: FootonDb, foods: FoodDataCentralClient | undefined, input: {
   userId: string; entryId: string; quantityG?: number; fdcId?: number; consumedAt?: string;
 }) {
   if (input.quantityG !== undefined && (!Number.isFinite(input.quantityG) || input.quantityG <= 0)) return invalid("quantityG must be greater than zero");
@@ -61,6 +61,7 @@ export async function updateEntry(db: FootonDb, foods: FoodDataCentralClient, in
   if (!current.success) return current;
   let selected: Awaited<ReturnType<FoodDataCentralClient["getFoodNutrients"]>> | undefined;
   if (input.fdcId !== undefined && input.fdcId !== current.entry.fdcId) {
+    if (!foods) return { success: false as const, error: { code: "food_lookup_failed" as const, message: "USDA FoodData Central is not configured" } };
     try {
       selected = await foods.getFoodNutrients(input.fdcId);
       if (selected.food.fdcId !== input.fdcId) throw new Error();

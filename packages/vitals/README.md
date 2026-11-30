@@ -23,12 +23,12 @@ Values use one canonical unit. Vitals does not convert units. A missing observat
 Create the user row before you write an observation. Pass the user's IANA timezone. The package stores timestamps in UTC and derives `localDate` from that timezone.
 
 ```ts
-import { openStorage, upsertUsers } from "@footon/storage";
+import { openStorage, addAthlete } from "@footon/storage";
 import { recordObservation } from "@footon/vitals";
 
 const storage = openStorage();
 try {
-  upsertUsers(storage.db, [{ id: "alex", name: "Alex", timezone: "America/Chicago" }]);
+  addAthlete(storage.db, { id: "alex", name: "Alex", timezone: "America/Chicago" });
   const observation = recordObservation(storage.db, "alex", "America/Chicago", {
     metric: "body_weight",
     value: 68,
@@ -58,7 +58,7 @@ A summary marks a metric `sufficient_data` only when it has at least two observa
 
 ## Storage and provider imports
 
-The Vitals table is `vitals_observations`. Its schema lives in `src/db/schema.ts`. The shared migration configuration reads this schema. Run `bun run db:generate` to create a migration. Run `bun run db:migrate` to apply pending migrations.
+The Vitals table is `vitals_observations`. Its schema lives in `src/db/schema.ts`. The shared migration configuration reads this schema. Run `bun run --filter @footon/storage db:generate` to create a migration, and `footon db migrate` to apply it.
 
 A future importer can normalize Garmin or another provider's records, then call `recordObservation`. Vitals does not make provider requests or start a background sync job. Provider imports can also call this API without MCP.
 

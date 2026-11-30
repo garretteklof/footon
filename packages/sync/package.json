@@ -2,14 +2,11 @@
   "name": "@footon/sync",
   "version": "0.1.0",
   "private": true,
-  "description": "Standalone Garmin data importer for Footon",
+  "description": "Reusable Garmin import, binding and coverage",
   "type": "module",
   "scripts": {
-    "build:deps": "bun run --filter @footon/garmin build && bun run --filter @footon/blocks build && bun run --filter @footon/vitals build",
-    "start": "bun run build:deps && bun src/cli.ts",
-    "build": "bun run build:deps && bun build src/cli.ts --outdir dist --target bun --format esm",
-    "test": "bun run build:deps && bun test tests",
-    "typecheck": "bun run build:deps && tsc --noEmit",
+    "test": "bun run --cwd ../.. build && bun test tests",
+    "typecheck": "tsc --noEmit",
     "lint": "eslint src tests",
     "check": "bun run typecheck && bun run lint && bun run test"
   },
@@ -27,5 +24,8 @@
     "eslint": "^9.39.5",
     "typescript": "^6.0.0",
     "typescript-eslint": "^8.70.1"
+  },
+  "exports": {
+    ".": "./src/index.ts"
   }
 }

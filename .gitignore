@@ -3,12 +3,15 @@ node_modules/
 .env.*
 !.env.example
 config.local.json
+garrett.json
+settings.json
+garmin_tokens.json
+__pycache__/
 **/data/
 **/*.sqlite
 **/*.sqlite-wal
 **/*.sqlite-shm
 **/*.sqlite-journal
-packages/storage/db/*.sqlite*
 *.log
 .DS_Store
 dist

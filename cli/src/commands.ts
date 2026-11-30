@@ -1,0 +1,210 @@
+import { existsSync } from "node:fs";
+import { addAthlete, addSenderMapping, databaseHealth, finalSurgeCredentials, garminTokenPath, getSyncFreshness, listAthletes, listSenderMappings, loadSettings, migrateStorage, openStorage, openStorageReadOnly, removeAthlete, removeSenderMapping, resolveDatabasePath, saveSettings, selectAthlete, updateAthlete, type Athlete, type FootonDb } from "@footon/storage";
+import { ACTIVITY_TYPES, checkFinalSurge, getAthleteProfile, getCompletedActivities, recordCompletedActivity, setAthleteProfile, summarizeTrainingWeek, trainingPlan, type AthleteProfileInput } from "@footon/blocks";
+import { FoodDataCentralClient, dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
+import { VITALS_METRICS, deleteManualObservation, getLatestObservation, getObservations, observationInputSchema, recordObservation, summarizeVitals, updateManualObservation } from "@footon/vitals";
+import { FileTokenStore } from "@footon/garmin";
+import { SYNC_DATASETS, bindGarminAccount, getGarminBinding, requireGarminAccount, runGarminIncrementalSync, runGarminSync } from "@footon/sync";
+import { authenticateGarmin, loadGarmin } from "./garmin";
+
+export type Flags = Record<string, string | boolean | undefined>;
+export type Prompt = (label: string, secret?: boolean) => Promise<string>;
+export type Field = { name: string; description: string; required?: boolean; choices?: readonly string[]; boolean?: boolean; clearable?: boolean };
+export type Command = { name: string; description: string; fields: Field[]; run: (values: Flags, prompt?: Prompt) => unknown; athlete?: boolean };
+const field = (name: string, description: string, required = false, choices?: readonly string[]): Field => ({ name, description, required, choices });
+const confirm: Field = { name: "yes", description: "Confirm this irreversible change", boolean: true };
+const dates = [field("from", "Start date (YYYY-MM-DD)", true), field("to", "End date (YYYY-MM-DD)", true)];
+const entry = field("entry", "Record ID", true);
+const metric = field("metric", "Metric", true, VITALS_METRICS);
+const opts = {
+  week: field("week-of", "A date in the week (YYYY-MM-DD)"), day: field("date", "Local date (YYYY-MM-DD)"), at: field("at", "Timestamp with timezone offset"),
+  id: field("id", "Stable identifier (e.g. alex)", true), name: field("name", "Display name"), tz: field("timezone", "IANA timezone, e.g. America/Chicago"),
+  atype: field("type", "Activity type", false, ACTIVITY_TYPES), fdc: field("fdc-id", "USDA food ID"), g: field("grams", "Quantity in grams"),
+  sender: field("sender", "Trusted sender number (E.164)", true), note: field("note", "Note"),
+};
+export function value(flags: Flags, key: string): string | undefined { const v = flags[key]; return typeof v === "string" ? v : undefined; }
+function need(flags: Flags, key: string) { const v = value(flags,key); if (!v?.trim()) throw new Error(`--${key} is required`); return v; }
+function num(flags: Flags, key: string) {
+  const v = value(flags,key);
+  if (v === undefined) return undefined;
+  if (!v.trim() || !Number.isFinite(Number(v))) throw new Error(`--${key} must be numeric`);
+  return Number(v);
+}
+function integer(flags: Flags, key: string, min: number, max: number) {
+  const n = num(flags,key);
+  if (n === undefined || !Number.isInteger(n) || n < min || n > max) throw new Error(`--${key} must be an integer from ${min} to ${max}`);
+  return n;
+}
+function date(v: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error("Use YYYY-MM-DD for dates");
+  return Temporal.PlainDate.from(v).toString();
+}
+function today(athlete: Athlete) { return Temporal.Now.plainDateISO(athlete.timezone).toString(); }
+function dateRange(flags: Flags, max = 3660) {
+  const startDate = date(need(flags,"from")), endDate = date(need(flags,"to"));
+  const diff = Temporal.PlainDate.from(startDate).until(endDate).days;
+  if (diff < 0 || diff >= max) throw new Error(`Choose an ordered range of at most ${max} dates`);
+  return { startDate, endDate };
+}
+function timestamp(flags: Flags) {
+  const at = value(flags,"at");
+  return at === undefined ? undefined : Temporal.Instant.from(at).toString();
+}
+function yes(flags: Flags) { if (flags.yes !== true) throw new Error("Explicit --yes confirmation is required"); }
+async function withDb<T>(write: boolean, work: (db: FootonDb) => T | Promise<T>): Promise<T> {
+  const connection = (write ? openStorage : openStorageReadOnly)();
+  try { return await work(connection.db); } finally { connection.close(); }
+}
+function cmd(name: string, description: string, fields: Field[], run: Command["run"]): Command { return { name, description, fields, run }; }
+function scoped(name: string, description: string, fields: Field[], write: boolean | ((flags: Flags) => boolean), run: (db: FootonDb, user: Athlete, flags: Flags, prompt?: Prompt) => unknown): Command {
+  return { ...cmd(name, description, fields, (flags, prompt) => withDb(typeof write === "function" ? write(flags) : write, db => run(db, selectAthlete(db, value(flags,"athlete")), flags, prompt))), athlete: true };
+}
+function foods(optional = false) {
+  const key = loadSettings().fdcApiKey;
+  if (key) return new FoodDataCentralClient(key);
+  if (!optional) throw new Error("USDA FoodData Central is not configured; run footon provider fdc set");
+}
+async function credential(env: string, label: string, prompt?: Prompt, secret = true) {
+  const current = process.env[env];
+  if (current?.trim()) return current;
+  if (prompt) return prompt(label, secret);
+  throw new Error(`Provide ${env} in the environment or use the interactive prompt`);
+}
+function localDoctor(flags: Flags) {
+  const database = databaseHealth();
+  const settings = loadSettings();
+  const fdc = settings.fdcApiKey ? "configured_not_checked" : "not_configured";
+  if (!database.ok) return { ok: false, database, integrations: { fdc } };
+  return withDb(false, async db => {
+    const athletes = listAthletes(db);
+    const selected = value(flags,"athlete") ? selectAthlete(db, value(flags,"athlete")) : athletes.length === 1 ? athletes[0] : undefined;
+    const garmin = selected ? (getGarminBinding(db, selected.id) ? "bound_not_checked" : "not_bound") : "select_athlete";
+    const finalSurge = selected ? (finalSurgeCredentials(settings, selected.id) ? "configured_not_checked" : "not_configured") : "select_athlete";
+    const ledger = selected ? getSyncFreshness(db, selected.id, "garmin", "activities", { startDate: Temporal.PlainDate.from(today(selected)).subtract({ days: 6 }).toString(), endDate: today(selected) }) : null;
+    const tokenPath = selected && garminTokenPath(selected.id);
+    const tokenPresent = !!tokenPath && existsSync(tokenPath);
+    const live = value(flags,"live");
+    if (live === "fdc") await foods()!.searchFoods("oats", 1);
+    if (live === "garmin") {
+      if (!selected || !tokenPath) throw new Error("Choose an athlete for Garmin diagnostics");
+      const saved = await new FileTokenStore(tokenPath).load();
+      if (!saved || saved.expires_at <= Date.now() / 1000 + 120) throw new Error("Garmin token is unavailable or expiring; run footon garmin sync to refresh it");
+      await requireGarminAccount(db, selected.id, await loadGarmin(tokenPath, true));
+    }
+    if (live === "final-surge") {
+      if (!selected) throw new Error("Choose an athlete for Final Surge diagnostics");
+      await probeFinalSurge(db, selected);
+    }
+    return { ok: true, database, athleteCount: athletes.length, athlete: selected?.id ?? null, integrations: { fdc, garmin, finalSurge, tokenPresent, garminActivityCoverage: ledger }, ...(live ? { providerCheck: { provider: live, status: "reachable" } } : {}) };
+  });
+}
+function planInput(user: Athlete) {
+  const auth = finalSurgeCredentials(loadSettings(), user.id);
+  return { ...user, training: auth && { provider: "final-surge" as const, ...auth } };
+}
+
+const emptyProfile = { runningBackground: null, trainingPreferences: [], goals: [], personalRecords: [], targetRaces: [] } satisfies AthleteProfileInput;
+function profile(db: FootonDb, user: Athlete): AthleteProfileInput {
+  const row = getAthleteProfile(db, user.id);
+  if (!row) return emptyProfile;
+  const { runningBackground, trainingPreferences, goals, personalRecords, targetRaces } = row;
+  return { runningBackground, trainingPreferences, goals, personalRecords, targetRaces };
+}
+function profileList<K extends "goals" | "personalRecords" | "targetRaces">(label: string, key: K, fields: Field[], make: (flags: Flags) => NonNullable<AthleteProfileInput[K]>[number]): Command[] {
+  return [
+    scoped(`profile ${label} list`, `List profile ${label} entries`, [], false, (db, u) => (profile(db,u)[key] ?? []).map((item,index) => ({ index: index+1, ...item }))),
+    scoped(`profile ${label} add`, `Add a profile ${label} entry`, fields, true, (db,u,f) => db.transaction(tx => { const p=profile(tx,u); return setAthleteProfile(tx,u.id,{ ...p,[key]:[...(p[key] ?? []),make(f)] }); })),
+    scoped(`profile ${label} remove`, `Remove a profile ${label} entry by list index`, [field("index","Entry number",true),confirm], true, (db,u,f) => db.transaction(tx => {
+      yes(f); const p=profile(tx,u); const list=p[key] ?? []; const pos=integer(f,"index",1,list.length)-1;
+      return setAthleteProfile(tx,u.id,{ ...p,[key]:list.filter((_item,index) => index!==pos) });
+    })),
+  ];
+}
+
+async function probeFinalSurge(db: FootonDb, user: Athlete) { await checkFinalSurge(db, planInput(user)); }
+
+export const commands: Command[] = [
+  cmd("init", "Create or migrate the Footon database", [], () => { migrateStorage(); return { path: resolveDatabasePath(), status: "ready" }; }),
+  cmd("db status", "Inspect SQLite and migration state", [], databaseHealth),
+  cmd("db migrate", "Apply pending database migrations", [], () => { migrateStorage(); return databaseHealth(); }),
+  cmd("doctor", "Inspect local readiness without contacting providers unless requested", [field("live","Verify a provider over the network",false,["fdc","garmin","final-surge"])], localDoctor),
+  cmd("athlete add", "Create an athlete", [opts.id,{...opts.name,required:true},{...opts.tz,required:true}], f => withDb(true, db => {
+    const id = need(f, "id");
+    if (existsSync(garminTokenPath(id)) || finalSurgeCredentials(loadSettings(), id)) {
+      throw new Error("Provider credentials already exist for this ID. Select a different ID or remove the leftover credentials before reusing it.");
+    }
+    return addAthlete(db, { id, name: need(f,"name"), timezone: need(f,"timezone") });
+  })),
+  cmd("athlete list", "List athletes", [], () => withDb(false,listAthletes)),
+  scoped("athlete show", "Show the selected athlete", [], false, (_db,u) => u),
+  scoped("athlete edit", "Update an athlete name or timezone", [opts.name,opts.tz], true, (db,u,f) => {
+    const name=value(f,"name"), timezone=value(f,"timezone"); if (name===undefined && timezone===undefined) throw new Error("Provide --name or --timezone");
+    return updateAthlete(db,u.id,{ name:name??u.name,timezone:timezone??u.timezone });
+  }),
+  scoped("athlete remove", "Permanently remove an athlete and their data", [confirm], true, async (db,u,f) => {
+    yes(f);
+    const settings = loadSettings();
+    const tokens = new FileTokenStore(garminTokenPath(u.id));
+    if (!removeAthlete(db, u.id)) return { removed: false };
+    const cleanupFailed: string[] = [];
+    if (finalSurgeCredentials(settings, u.id)) {
+      delete settings.finalSurge[u.id];
+      try { saveSettings(settings); } catch { cleanupFailed.push("Final Surge credentials"); }
+    }
+    try { await tokens.clear(); } catch { cleanupFailed.push("Garmin token"); }
+    return cleanupFailed.length ? { ok: false, removed: true, cleanupFailed } : { removed: true };
+  }),
+  scoped("identity list", "List trusted BlueBubbles sender mappings", [], false, (db,u) => listSenderMappings(db,u.id)),
+  scoped("identity add", "Map a verified BlueBubbles sender", [opts.sender], true, (db,u,f) => addSenderMapping(db,u.id,need(f,"sender"))),
+  scoped("identity remove", "Remove a BlueBubbles mapping", [opts.sender,confirm], true, (db,u,f) => { yes(f); return { removed:removeSenderMapping(db,u.id,need(f,"sender")) }; }),
+  scoped("profile show", "Show the athlete profile", [], false, (db,u) => getAthleteProfile(db,u.id)??null),
+  scoped("profile edit", "Edit profile background and preferences", [{ ...field("background", "Running background"), clearable: true }, { ...field("preferences", "Semicolon-separated preferences"), clearable: true }], true, (db,u,f) => db.transaction(tx => {
+    const p=profile(tx,u), background=value(f,"background"), preferences=value(f,"preferences");
+    if (background===undefined && preferences===undefined) throw new Error("Provide --background or --preferences");
+    return setAthleteProfile(tx,u.id,{...p,...(background!==undefined?{runningBackground:background||null}:{}),...(preferences!==undefined?{trainingPreferences:preferences.split(";").map(s=>s.trim()).filter(Boolean)}:{})});
+  })),
+  ...profileList("goal","goals",[field("description","Goal",true),field("target-date","Target date")],f=>({ description:need(f,"description"),targetDate:value(f,"target-date") })),
+  ...profileList("pr","personalRecords",[field("event","Event",true),field("seconds","Time in seconds",true),field("on","Date achieved")],f=>({ event:need(f,"event"),durationSeconds:num(f,"seconds")!,achievedOn:value(f,"on") })),
+  ...profileList("race","targetRaces",[ {...opts.name,required:true},field("event","Event",true),{...opts.day,required:true},field("goal-seconds","Goal time in seconds")],f=>({ name:need(f,"name"),event:need(f,"event"),date:date(need(f,"date")),goalTimeSeconds:num(f,"goal-seconds") })),
+  scoped("training add", "Record a completed activity", [ {...opts.atype,required:true}, {...opts.at,required:true},field("duration","Elapsed seconds",true),field("moving","Moving seconds"),field("distance","Distance in metres"),opts.name,opts.note],true,(db,u,f)=>recordCompletedActivity(db,u.id,u.timezone,{
+    activityType:need(f,"type") as typeof ACTIVITY_TYPES[number],startedAt:timestamp(f)!,durationSeconds:num(f,"duration")!,movingDurationSeconds:num(f,"moving"),distanceMeters:num(f,"distance"),name:value(f,"name"),note:value(f,"note"),
+  })),
+  scoped("training list", "List completed activities", [...dates,opts.atype,field("limit","Maximum records (default 100)")],false,(db,u,f)=>getCompletedActivities(db,u.id,{...dateRange(f,90),activityType:value(f,"type") as typeof ACTIVITY_TYPES[number] | undefined},f.limit?integer(f,"limit",1,500):100)),
+  scoped("training week", "Summarize weekly running", [opts.week],false,(db,u,f)=>{
+    const week=summarizeTrainingWeek(db,u.id,u.timezone,f["week-of"]?date(need(f,"week-of")):undefined);
+    return {...week,garmin:getSyncFreshness(db,u.id,"garmin","activities",week)};
+  }),
+  scoped("training plan", "Get the Final Surge plan (may contact provider)", [opts.day,{name:"refresh",description:"Force a provider refresh",boolean:true}],true,(db,u,f)=>{
+    if (f.refresh && f.date) throw new Error("Choose --date or --refresh, not both");
+    return trainingPlan(db,planInput(u),f.refresh?"refresh":f.date?{date:date(need(f,"date"))}:"week");
+  }),
+  cmd("food search", "Search FoodData Central", [field("query","Search term",true)], f=>foods()!.searchFoods(need(f,"query"))),
+  scoped("food log", "Log a food from FoodData Central", [{...opts.fdc,required:true},{...opts.g,required:true},opts.at],true,(db,u,f)=>logFood(db,foods()!,{userId:u.id,fdcId:integer(f,"fdc-id",1,Number.MAX_SAFE_INTEGER),quantityG:num(f,"grams")!,consumedAt:timestamp(f)})),
+  scoped("food edit", "Correct a food log", [entry,opts.fdc,opts.g,opts.at],true,(db,u,f)=>updateEntry(db,f["fdc-id"]?foods(true):undefined,{userId:u.id,entryId:need(f,"entry"),fdcId:num(f,"fdc-id"),quantityG:num(f,"grams"),consumedAt:timestamp(f)})),
+  scoped("food remove", "Remove a food log", [entry,confirm],true,(db,u,f)=>{yes(f);return deleteEntry(db,u.id,need(f,"entry"));}),
+  scoped("food day", "Show daily food and nutrient totals", [opts.day],false,(db,u,f)=>dailySummary(db,u.id,u.timezone,date(value(f,"date")??today(u)))),
+  scoped("vitals add", "Record a physiological observation", [metric,field("value","Measured value",true),field("unit","Unit",true,["kg","bpm","ms","minutes","score_0_10"]),opts.at,opts.note],true,(db,u,f)=>recordObservation(db,u.id,u.timezone,observationInputSchema.parse({metric:need(f,"metric"),value:num(f,"value"),unit:need(f,"unit"),observedAt:timestamp(f),note:value(f,"note")}))),
+  scoped("vitals edit", "Correct a manual observation", [entry,field("value","Measured value"),opts.at,{ ...opts.note, clearable: true }],true,(db,u,f)=>{
+    const amount=num(f,"value"), at=timestamp(f), note=value(f,"note");
+    return updateManualObservation(db,u.id,need(f,"entry"),{...(amount===undefined?{}:{value:amount}),...(at===undefined?{}:{observedAt:at}),...(note===undefined?{}:{note:note||null})})??null;
+  }),
+  scoped("vitals remove", "Remove a manual observation", [entry,confirm],true,(db,u,f)=>{yes(f);return {removed:deleteManualObservation(db,u.id,need(f,"entry"))};}),
+  scoped("vitals list", "List physiological observations", [...dates,{...metric,required:false}],false,(db,u,f)=>getObservations(db,u.id,{...dateRange(f,90),metric:value(f,"metric") as typeof VITALS_METRICS[number] | undefined})),
+  scoped("vitals latest", "Get the latest observation for a metric", [metric],false,(db,u,f)=>getLatestObservation(db,u.id,need(f,"metric") as typeof VITALS_METRICS[number])??null),
+  scoped("vitals summary", "Summarize physiological observations", dates,false,(db,u,f)=>summarizeVitals(db,u.id,dateRange(f,90))),
+  cmd("provider fdc set", "Configure FoodData Central without printing the key", [], async(_f,p)=>{const settings=loadSettings();settings.fdcApiKey=await credential("FOOTON_FDC_API_KEY","USDA API key",p);saveSettings(settings);return {configured:true};}),
+  cmd("provider fdc clear", "Remove FoodData Central credentials", [confirm], f=>{yes(f);const settings=loadSettings();delete settings.fdcApiKey;saveSettings(settings);return {configured:false};}),
+  scoped("provider final-surge set", "Configure Final Surge for an athlete", [],false, async(_db,u,_f,p)=>{
+    const email=await credential("FOOTON_FINAL_SURGE_EMAIL","Final Surge email",p,false), password=await credential("FOOTON_FINAL_SURGE_PASSWORD","Final Surge password",p);
+    const settings=loadSettings();settings.finalSurge[u.id]={email,password};saveSettings(settings);return {configured:true};
+  }),
+  scoped("provider final-surge clear", "Remove this athlete's Final Surge credentials", [confirm],false,(_db,u,f)=>{yes(f); const settings=loadSettings(); delete settings.finalSurge[u.id]; saveSettings(settings); return {configured:false};}),
+  scoped("garmin auth", "Authenticate Garmin into this athlete's token store", [{ name: "replace", description: "Replace the saved token after successful login", boolean: true }], false, (db, u, f, p) => authenticateGarmin(garminTokenPath(u.id),
+    async () => ({ email: await credential("GARMIN_EMAIL", "Garmin email", p, false), password: await credential("GARMIN_PASSWORD", "Garmin password", p) }),
+    { replace: f.replace === true, verify: getGarminBinding(db, u.id) ? g => requireGarminAccount(db, u.id, g) : undefined, askMfa: p ? () => p("Garmin verification code", true) : undefined },
+  )),
+  scoped("garmin bind", "Verify and bind the saved Garmin account", [],true,async(db,u)=>{await bindGarminAccount(db,u,await loadGarmin(garminTokenPath(u.id),false));return {bound:true};}),
+  scoped("garmin backfill", "Import an inclusive Garmin date range", [...dates,{name:"dry-run",description:"Preview without local writes",boolean:true}],f=>!f["dry-run"],async(db,u,f)=>runGarminSync({db,user:u,range:dateRange(f),garmin:await loadGarmin(garminTokenPath(u.id),!!f["dry-run"]),dryRun:!!f["dry-run"]})),
+  scoped("garmin sync", "Run incremental Garmin sync", [field("days","Recent lookback days"),{name:"dry-run",description:"Preview without local writes",boolean:true}],f=>!f["dry-run"],async(db,u,f)=>runGarminIncrementalSync({db,user:u,lookbackDays:f.days?integer(f,"days",1,3660):undefined,garmin:await loadGarmin(garminTokenPath(u.id),!!f["dry-run"]),dryRun:!!f["dry-run"]})),
+  scoped("garmin coverage", "Inspect sync coverage without contacting Garmin", dates,false,(db,u,f)=>Object.fromEntries(SYNC_DATASETS.map(d=>[d,getSyncFreshness(db,u.id,"garmin",d,dateRange(f))]))),
+];

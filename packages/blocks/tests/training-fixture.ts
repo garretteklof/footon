@@ -1,5 +1,5 @@
 import { getAccount, trainingPlan } from "../src/plans";
-import { migrateDatabase, migrateStorage, openStorage, upsertUsers, type StorageConnection } from "@footon/storage";
+import { migrateDatabase, migrateStorage, openStorage, addAthlete, type StorageConnection } from "@footon/storage";
 import type { TrainingUser } from "../src/types";
 
 const databases: StorageConnection[] = [];
@@ -16,10 +16,10 @@ export function fixture(path = ":memory:") {
   const id = ++fixtureId;
   const alice: TrainingUser = { id: "user-1", timezone: "America/Chicago", training: { provider: "final-surge", email: `alice-${id}`, password: "private-password" } };
   const bob: TrainingUser = { id: "user-2", timezone: "UTC", training: { provider: "final-surge", email: `bob-${id}`, password: "private-password-2" } };
-  upsertUsers(storage.db, [
+  for (const user of [
     { id: alice.id, name: "Alice", timezone: alice.timezone },
     { id: bob.id, name: "Bob", timezone: bob.timezone },
-  ]);
+  ]) addAthlete(storage.db, user);
   const state = { logins: [] as string[], tokens: [] as string[], ranges: [] as string[][], reject: false, unavailable: false,
     status: [] as number[], items: undefined as unknown[] | undefined };
   const http = (async (url: unknown, init?: RequestInit) => {

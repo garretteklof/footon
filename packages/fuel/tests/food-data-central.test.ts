@@ -1,17 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { FoodDataCentralClient } from "../src/food-data-central";
 
-const fdcApiKey = (() => {
-  if (process.env.FOOD_DATA_CENTRAL_LIVE_TEST !== "1") return "";
-  try {
-    const value: unknown = JSON.parse(readFileSync(new URL("../../../config.local.json", import.meta.url), "utf8"));
-    return typeof value === "object" && value !== null && "fdcApiKey" in value && typeof value.fdcApiKey === "string"
-      ? value.fdcApiKey
-      : "";
-  }
-  catch { return ""; }
-})();
+const fdcApiKey = process.env.FOOD_DATA_CENTRAL_LIVE_TEST === "1" ? process.env.FOOTON_FDC_API_KEY ?? "" : "";
 
 describe("FoodDataCentralClient", () => {
   test("searches and normalizes food results", async () => {
@@ -46,7 +36,7 @@ describe("FoodDataCentralClient", () => {
   });
 
   test.skipIf(!fdcApiKey || process.env.FOOD_DATA_CENTRAL_LIVE_TEST !== "1")(
-    "queries live USDA endpoints when explicitly enabled and config.local.json contains an API key",
+    "queries live USDA endpoints when explicitly enabled and an API key is provided",
     async () => {
       try {
         const client = new FoodDataCentralClient(fdcApiKey);
@@ -57,7 +47,7 @@ describe("FoodDataCentralClient", () => {
         expect(details.nutrientsPer100g.caloriesKcal).not.toBeNull();
       } catch {
         // Avoid surfacing fetch errors that could include request URLs or credentials.
-        throw new Error("Live USDA integration failed; check connectivity and the fdcApiKey value in config.local.json.");
+        throw new Error("Live USDA integration failed; check connectivity and the FOOTON_FDC_API_KEY environment variable.");
       }
     },
   );

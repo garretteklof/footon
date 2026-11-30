@@ -1,22 +1,27 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
-import { loadConfig } from "./config";
 import { resolveTrustedSender } from "./identity";
-import { getSyncFreshness, openStorage, upsertUsers } from "@footon/storage";
+import { getSyncFreshness, openStorage, loadSettings, finalSurgeCredentials, type Athlete } from "@footon/storage";
 import { FoodDataCentralClient, dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
 import { ACTIVITY_TYPES, getAthleteProfile, getCompletedActivities, summarizeTrainingWeek, trainingPlan } from "@footon/blocks";
 import { getObservations, observationInputSchema, recordObservation, summarizeVitals, VITALS_METRICS } from "@footon/vitals";
 
-const config = loadConfig();
-if (!config.fdcApiKey) {
-  throw new Error("fdcApiKey is required in config.local.json. See README.md.");
-}
-
 const storage = openStorage();
-upsertUsers(storage.db, config.users);
 const db = storage.db;
-const foods = new FoodDataCentralClient(config.fdcApiKey);
+function optionalFoodProvider() {
+  const key = loadSettings().fdcApiKey;
+  return key ? new FoodDataCentralClient(key) : undefined;
+}
+function foodProvider() {
+  const client = optionalFoodProvider();
+  if (!client) throw new Error("USDA FoodData Central is not configured");
+  return client;
+}
+function planUser(user: Athlete) {
+  const credentials = finalSurgeCredentials(loadSettings(), user.id);
+  return { ...user, training: credentials && { provider: "final-surge" as const, ...credentials } };
+}
 const server = new McpServer({ name: "footon", version: "0.1.0" });
 
 async function result(work: () => unknown) {
@@ -35,33 +40,33 @@ async function result(work: () => unknown) {
 
 function forSender(
   ctx: { mcpReq: { _meta?: Record<string, unknown> } },
-  work: (user: (typeof config.users)[number]) => unknown,
+  work: (user: Athlete) => unknown,
 ) {
   return result(() => {
     const identity = ctx.mcpReq._meta?.["com.hermarium/trusted-sender"];
-    return work(resolveTrustedSender(config.users, identity));
+    return work(resolveTrustedSender(db, identity));
   });
 }
 
 server.registerTool("getWeeklyTrainingPlan", {
   description: "Current Monday–Sunday training week for the trusted requesting iMessage sender. Check stale and unknown statuses.",
   inputSchema: z.object({}).strict(),
-}, (_args, ctx) => forSender(ctx, user => trainingPlan(db, user, "week")));
+}, (_args, ctx) => forSender(ctx, user => trainingPlan(db, planUser(user), "week")));
 
 server.registerTool("getUpcomingWorkouts", {
   description: "Upcoming workouts for the trusted requesting iMessage sender, including today, completed and unknown statuses.",
   inputSchema: z.object({ days: z.number().int().min(1).max(90).default(14) }).strict(),
-}, ({ days }, ctx) => forSender(ctx, user => trainingPlan(db, user, { days })));
+}, ({ days }, ctx) => forSender(ctx, user => trainingPlan(db, planUser(user), { days })));
 
 server.registerTool("getWorkoutForDate", {
   description: "All workouts on a local date for the trusted requesting iMessage sender.",
   inputSchema: z.object({ date: z.string() }).strict(),
-}, ({ date }, ctx) => forSender(ctx, user => trainingPlan(db, user, { date })));
+}, ({ date }, ctx) => forSender(ctx, user => trainingPlan(db, planUser(user), { date })));
 
 server.registerTool("refreshTrainingPlan", {
   description: "Refresh current and following training weeks for the trusted requesting iMessage sender.",
   inputSchema: z.object({}).strict(),
-}, (_args, ctx) => forSender(ctx, user => trainingPlan(db, user, "refresh")));
+}, (_args, ctx) => forSender(ctx, user => trainingPlan(db, planUser(user), "refresh")));
 
 server.registerTool("get_athlete_profile", {
   description: "Read the trusted sender's running background, preferences, goals, personal records, and target races. Returns null if no profile is stored.",
@@ -98,12 +103,12 @@ server.registerTool("search_foods", {
     query: z.string().min(1).max(200),
     pageSize: z.number().int().min(1).max(50).default(10),
   }),
-}, ({ query, pageSize }) => result(() => foods.searchFoods(query, pageSize)));
+}, ({ query, pageSize }) => result(() => foodProvider().searchFoods(query, pageSize)));
 
 server.registerTool("get_food_nutrients", {
   description: "Retrieve selected USDA nutrient values per 100 g.",
   inputSchema: z.object({ fdcId: z.number().int().positive() }),
-}, ({ fdcId }) => result(() => foods.getFoodNutrients(fdcId)));
+}, ({ fdcId }) => result(() => foodProvider().getFoodNutrients(fdcId)));
 
 server.registerTool("log_food", {
   description: "Log grams consumed and a historical USDA nutrient snapshot for the trusted requesting iMessage sender.",
@@ -112,7 +117,7 @@ server.registerTool("log_food", {
     quantityG: z.number().positive(),
     consumedAt: z.string().datetime({ offset: true }).optional(),
   }).strict(),
-}, (input, ctx) => forSender(ctx, user => logFood(db, foods, { ...input, userId: user.id })));
+}, (input, ctx) => forSender(ctx, user => logFood(db, foodProvider(), { ...input, userId: user.id })));
 
 server.registerTool("update_entry", {
   description: "Correct the requesting iMessage sender's food entry. Quantity/time changes preserve its snapshot; changing fdcId requires an explicit USDA food selection.",
@@ -125,7 +130,7 @@ server.registerTool("update_entry", {
     input => input.quantityG !== undefined || input.fdcId !== undefined || input.consumedAt !== undefined,
     { message: "Provide at least one field to update" },
   ),
-}, (input, ctx) => forSender(ctx, user => updateEntry(db, foods, { ...input, userId: user.id })));
+}, (input, ctx) => forSender(ctx, user => updateEntry(db, input.fdcId === undefined ? undefined : optionalFoodProvider(), { ...input, userId: user.id })));
 
 server.registerTool("delete_entry", {
   description: "Delete one of the requesting iMessage sender's food entries.",

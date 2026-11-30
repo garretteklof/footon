@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { PassThrough } from "node:stream";
-import { readMfaCode } from "../src/cli";
+import { readMfaCode } from "../src/garmin";
 
 test("MFA prompt reads and trims a code from an interactive stdin", async () => {
   const input = new PassThrough() as PassThrough & { isTTY?: boolean };

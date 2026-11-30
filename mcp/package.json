@@ -5,11 +5,9 @@
   "description": "Hermes stdio MCP application composing Footon nutrition, training, and vitals tools",
   "type": "module",
   "scripts": {
-    "start": "bun run --filter @footon/vitals build && bun src/index.ts",
-    "dev": "bun run --filter @footon/vitals build && bun --watch src/index.ts",
-    "test": "bun run --filter @footon/fuel build && bun run --filter @footon/blocks build && bun run --filter @footon/vitals build && bun test",
-    "typecheck": "bun run --filter @footon/fuel build && bun run --filter @footon/blocks build && bun run --filter @footon/vitals build && tsc --noEmit",
-    "lint": "bun run --filter @footon/fuel build && bun run --filter @footon/blocks build && bun run --filter @footon/vitals build && eslint src tests",
+    "test": "bun run --cwd .. build && bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests",
     "check": "bun run typecheck && bun run lint && bun run test"
   },
   "dependencies": {

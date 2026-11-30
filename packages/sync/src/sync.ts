@@ -12,7 +12,7 @@ import {
   type Observation,
   type ObservationInput,
 } from "@footon/vitals";
-import type { SyncUser } from "./config";
+import type { Athlete } from "@footon/storage";
 import { requireGarminAccount } from "./account";
 import {
   normalizeActivity,
@@ -52,7 +52,7 @@ export type SyncReport = {
 
 type SyncRequest = {
   db: FootonDb;
-  user: SyncUser;
+  user: Pick<Athlete, "id" | "timezone">;
   garmin: GarminSyncClient;
   range: { startDate: string; endDate: string };
   dryRun?: boolean;

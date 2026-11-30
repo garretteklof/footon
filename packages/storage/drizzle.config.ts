@@ -1,7 +1,4 @@
 import { defineConfig } from "drizzle-kit";
-import { fileURLToPath } from "node:url";
-
-const defaultDatabasePath = fileURLToPath(new URL("./db/foot.sqlite", import.meta.url));
 export default defineConfig({
   dialect: "sqlite",
   schema: [
@@ -14,7 +11,4 @@ export default defineConfig({
     "./src/sync-schema.ts",
   ],
   out: "./drizzle",
-  dbCredentials: {
-    url: process.env.FOOTON_DB_PATH ?? defaultDatabasePath,
-  },
 });

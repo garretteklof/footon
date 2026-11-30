@@ -1,59 +1,56 @@
 # Footon
 
-Bun monorepo for reusable nutrition, training, and physiology services, composed by a local Hermes MCP application.
+A local Bun application for running history, training plans, nutrition, and physiology. Use the terminal directly, or connect the independent MCP application to a trusted Hermes gateway.
 
-## Packages and skills
+## First run
 
-- [Garmin client](packages/garmin/README.md) — independent Garmin Connect API client.
-- [Garmin importer](packages/sync/README.md) — standalone Garmin-to-Blocks and Garmin-to-Vitals synchronization.
-- [Storage](packages/storage/README.md) — shared SQLite connection and Drizzle migrations.
-- [Fuel](packages/fuel/README.md) — nutrition, FoodData Central, and food logs.
-- [Blocks](packages/blocks/README.md) — training plans and Final Surge.
-- [Vitals](packages/vitals/README.md) — physiological observations and simple trend summaries.
-- [MCP application](mcp/README.md) — trusted local composition for Hermes.
-- [Nutrition skill](.agents/skills/nutrition/SKILL.md)
-- [Training skill](.agents/skills/training/SKILL.md)
+Requires Bun 1.4.4 or later. From the checkout:
 
-Fuel, Blocks, and Vitals use Storage for the shared Drizzle client. Blocks owns athletic profiles, goals, records, and completed activities. Vitals owns physiological measurements. MCP composes the domain packages and keeps trusted-sender access. Garmin remains independent.
-
-## Compose domain data
-
-A higher-level application can read each domain and combine the results. It can use the same `FootonDb` connection without a shared context package or a copied timeline.
-
-```ts
-import { openStorage } from "@footon/storage";
-import { dailySummary } from "@footon/fuel";
-import { getAthleteProfile, getCompletedActivities } from "@footon/blocks";
-import { getObservations, summarizeVitals } from "@footon/vitals";
-
-const storage = openStorage();
-const userId = "alex";
-const timezone = "America/Chicago";
-const range = { startDate: "2026-10-01", endDate: "2026-10-20" };
-try {
-  const athleteContext = {
-    profile: getAthleteProfile(storage.db, userId),
-    activities: getCompletedActivities(storage.db, userId, range),
-    nutrition: dailySummary(storage.db, userId, timezone, "2026-10-20"),
-    observations: getObservations(storage.db, userId, range),
-    vitals: summarizeVitals(storage.db, userId, range),
-  };
-  console.log(athleteContext);
-} finally {
-  storage.close();
-}
+```sh
+bun install --frozen-lockfile --no-env-file
+bun run build
+export PATH="$PWD/node_modules/.bin:$PATH"
+footon
 ```
 
-## Quick start
+The guided flow initializes SQLite, creates the first athlete, and offers optional profile and provider setup. Nothing requires a messaging identity, provider credentials, or hand-edited JSON. For shell scripts, use the same commands directly:
 
-Install dependencies with `bun install`. Store application settings in the Git-ignored root `config.local.json`. MCP applies owner-only permissions when it loads the file. The default database is `packages/storage/db/foot.sqlite`. Run `bun run db:migrate` explicitly before starting a fresh database or after adding migrations. For the existing pre-Drizzle database, first run `bun run db:baseline` once, then `bun run db:migrate`.
+```sh
+footon init --json
+footon athlete add --id alex --name Alex --timezone America/Chicago --json
+footon profile goal add --description 'Finish a 10K' --json
+footon training add --type run --at 2026-10-05T07:15:00-05:00 --duration 1800 --distance 5000 --json
+footon training week --week-of 2026-10-05 --json
+footon vitals add --metric fatigue --value 3 --unit score_0_10 --json
+footon doctor --json
+```
 
-Start Hermes MCP with `bun run start:mcp`. The legacy `bun run start:fueld_b` command remains available for existing Hermes settings. MCP does not create the database or run migrations at startup. Set `FOOTON_DB_PATH` to use another database file.
+Run `footon --help` for the command list or `footon <group or command> --help` for command details. Athlete-scoped commands auto-select the sole athlete. With multiple athletes, use `--athlete ID` in scripts or choose in the interactive menu. Dates are athlete-local; use offsets on timestamps and metres, seconds, or the displayed canonical units for measurements. Destructive commands require interactive confirmation or `--yes`. Interactive edits distinguish blank (leave unchanged) from `:clear` (erase) where the prompt offers it.
 
-Run `bun run check` for the same workspace typechecks, lint, and tests used by CI. Live external API tests remain disabled unless explicitly enabled.
+| Commands | Purpose |
+| --- | --- |
+| `init`, `db status`, `db migrate`, `doctor` | Initialize explicitly; inspect migration and integration state. |
+| `athlete`, `identity`, `profile` | Manage athletes, optional BlueBubbles mappings, background, goals, PRs, and target races. |
+| `training` | Record and list completed activities, summarize runs, and optionally read the Final Surge plan. |
+| `food` | Search and log USDA foods; correct and summarize local records. Search, new records, and changing a food selection require USDA credentials; existing records and quantity/time corrections do not. |
+| `vitals` | Record, correct, list, and summarize observations; imported rows cannot be edited as manual records. |
+| `provider`, `garmin` | Configure optional integrations, import Garmin history, and inspect query coverage. |
 
-## Garmin import
+## State and providers
 
-The standalone importer runs without MCP. Read [the importer guide](packages/sync/README.md) for authentication, backfill, incremental sync, dry-run, supported data, and known Garmin response limits.
+Default state directory: `$XDG_DATA_HOME/footon` if `XDG_DATA_HOME` is absolute, otherwise `~/.local/share/footon`. Set `FOOTON_HOME` for a separate installation. `FOOTON_DB_PATH` overrides only the SQLite path; use a separate **home** as well when credentials or tokens must be isolated. CLI and MCP must run as the same OS user with the same effective state paths to share records. `foot.sqlite` is authoritative for athletes, sender mappings, domain data, and provider binding/coverage. No adapters seed users. `settings.json` is optional, written atomically with owner-only permissions, and stores the shared USDA key and per-athlete Final Surge credentials. Garmin tokens use `garmin/<athlete-id>/garmin_tokens.json` under the state directory. Treat all of these files as private. Use a dedicated state directory you own; do not put it in a shared writable directory.
 
-Apply database migrations after a backup before the first import. Explicitly bind the authenticated Garmin account to the configured Footon athlete with `bun run garmin:sync -- bind --user <id>` before using `backfill` or `sync`.
+`footon provider fdc set` and `footon provider final-surge set` prompt for credentials with masked password/key input. For automation, inject `FOOTON_FDC_API_KEY` or `FOOTON_FINAL_SURGE_EMAIL` and `FOOTON_FINAL_SURGE_PASSWORD` into the process environment; do not pass secrets as arguments. See [Garmin import](packages/sync/README.md) for auth, binding, sync, and dry-run. `footon doctor` and `footon db status` are offline by default. `footon doctor --live fdc|final-surge|garmin` explicitly contacts one provider. A configured status does not validate credentials, and Garmin query coverage does not establish device or upstream completeness.
+
+## Architecture
+
+- [`cli/`](cli/) and [`mcp/`](mcp/README.md) are independent adapters. They compose the same domain APIs; MCP is not needed for terminal use.
+- [Storage](packages/storage/README.md) owns SQLite, migrations, athlete identity, sender mappings, and local settings. [Blocks](packages/blocks/README.md) owns training plans, profiles, and completed activities; [Fuel](packages/fuel/README.md) owns food logs and USDA integration; [Vitals](packages/vitals/README.md) owns measurements and trend summaries.
+- [Garmin](packages/garmin/README.md) is a standalone Garmin Connect client. [Sync](packages/sync/README.md) uses it to import into Blocks and Vitals and record coverage. Sync has no terminal or Hermes dependency.
+- [Nutrition](.agents/skills/nutrition/SKILL.md) and [training](.agents/skills/training/SKILL.md) skills describe the MCP interface for Hermes. The CLI does not read them.
+
+Existing migrated SQLite files can be selected explicitly with `FOOTON_DB_PATH`, after backing them up. Old launcher names, repository-local config, and automatic config-based user creation are not supported. On an existing database, verify athlete and sender mappings before starting MCP and configure credentials with the new commands. The application does not convert or copy old credentials.
+
+## Development
+
+`bun --no-env-file run check` builds the packages, runs workspace typechecks, lint, and tests, including a real terminal onboarding test (Python 3.11+ on a POSIX host). Provider fixtures are offline. The optional live USDA test requires **both** `FOOD_DATA_CENTRAL_LIVE_TEST=1` and `FOOTON_FDC_API_KEY`; leave the opt-in off for normal checks.

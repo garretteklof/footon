@@ -1,29 +1,35 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { openStorage, migrateStorage } from "@footon/storage";
+import { addAthlete, addSenderMapping, openStorage, migrateStorage, saveSettings } from "@footon/storage";
 
 const localDateAt = (timestamp: number, timeZone: string) =>
   Temporal.Instant.fromEpochMilliseconds(timestamp).toZonedDateTimeISO(timeZone).toPlainDate().toString();
 
-async function host() {
+async function host(two = true) {
   const directory = mkdtempSync(join(tmpdir(), "footon-mcp-"));
   const packageRoot = fileURLToPath(new URL("../", import.meta.url));
-  const runtimeRoot = join(directory, "mcp");
   const databasePath = join(directory, "foot.sqlite");
-  const configPath = join(directory, "config.local.json");
-  cpSync(join(packageRoot, "src"), join(runtimeRoot, "src"), { recursive: true });
-  symlinkSync(join(packageRoot, "node_modules"), join(runtimeRoot, "node_modules"), "dir");
-  writeFileSync(configPath, JSON.stringify({ fdcApiKey: "offline-test-key", users: {
-    alex: { name: "Alex", phone: "+15551234567", timezone: "America/Chicago", training: { provider: "final-surge", email: "alex@example.test", password: "test-secret-one" } },
-    sam: { name: "Sam", phone: "+15559876543", timezone: "America/Los_Angeles", training: { provider: "final-surge", email: "sam@example.test", password: "test-secret-two" } },
-  } }));
+  const configPath = join(directory, "settings.json");
   migrateStorage(databasePath);
-  const child = Bun.spawn([process.execPath, "src/index.ts"], {
-    cwd: runtimeRoot, stdin: "pipe", stdout: "pipe", stderr: "pipe",
-    env: { ...process.env, FOOTON_DB_PATH: databasePath },
+  const storage = openStorage(databasePath);
+  try {
+    addAthlete(storage.db, { id: "alex", name: "Alex", timezone: "America/Chicago" });
+    addSenderMapping(storage.db, "alex", "+15551234567");
+    if (two) {
+      addAthlete(storage.db, { id: "sam", name: "Sam", timezone: "America/Los_Angeles" });
+      addSenderMapping(storage.db, "sam", "+15559876543");
+      saveSettings({ version: 1, finalSurge: {
+        alex: { email: "alex@example.test", password: "test-secret-one" },
+        sam: { email: "sam@example.test", password: "test-secret-two" },
+      } }, directory);
+    }
+  } finally { storage.close(); }
+  const child = Bun.spawn([process.execPath, "--no-env-file", "run", "mcp"], {
+    cwd: join(packageRoot, ".."), stdin: "pipe", stdout: "pipe", stderr: "pipe",
+    env: { ...process.env, FOOTON_HOME: directory, FOOTON_DB_PATH: databasePath },
   });
   const pending = new Map<number, (value: any) => void>();
   let sequence = 0, buffer = "";
@@ -156,5 +162,21 @@ test("training evidence is bounded, deterministic, and scoped to the trusted sen
     const week = value(await h.call("get_weekly_training_summary", { weekOf: "2026-10-20" }, alex));
     expect(week).toMatchObject({ ...range, runs: 2, runDays: 2, elapsedSeconds: 3000, knownDistanceMeters: 4000, runsWithDistance: 1 });
     expect(week.garminSync.activities).toMatchObject({ status: "unattempted", uncovered: [range] });
+  } finally { await h.close(); }
+}, 10000);
+
+
+test("one athlete works without provider settings; missing configuration cannot mutate local reads", async () => {
+  const h = await host(false);
+  try {
+    expect(existsSync(h.configPath)).toBe(false);
+    const result = await h.call("get_athlete_profile", {}, "+15551234567");
+    expect(JSON.parse(result.content[0].text)).toBeNull();
+    const unavailable = await h.call("search_foods", { query: "oats" });
+    expect(unavailable.isError).toBe(true);
+    expect(unavailable.content[0].text).toContain("not configured");
+    const storage = openStorage(h.databasePath);
+    try { expect(storage.sqlite.query("SELECT count(*) AS count FROM users").get()).toEqual({ count: 1 }); }
+    finally { storage.close(); }
   } finally { await h.close(); }
 }, 10000);
