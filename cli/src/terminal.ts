@@ -3,7 +3,7 @@ import * as ui from "@clack/prompts";
 import { databaseHealth, listAthletes, openStorageReadOnly } from "@footon/storage";
 import { commands, value, type Command, type Flags, type Prompt } from "./commands";
 import { activeAthlete, resolveCliAthlete, type AthleteContext } from "./athlete-context";
-import { athleteLabel, children, help, plainText, resultBody, resultContext, resultView, terminalWidth } from "./presentation";
+import { athleteLabel, children, help, plainText, resultBody, resultContext, resultView, terminalWidth, type ViewOptions } from "./presentation";
 
 const tty = () => process.stdin.isTTY && process.stdout.isTTY;
 class Cancelled extends Error {}
@@ -76,6 +76,16 @@ async function dispatch(command: Command, flags: Flags, ask?: Prompt, onAthlete?
 }
 const render = (result: unknown) => JSON.stringify(result ?? null, null, 2);
 
+function viewOptions(command: Command, flags: Flags): ViewOptions {
+  const units = value(flags, "units");
+  const requestedLimit = value(flags, "limit");
+  return {
+    units: units === "imperial" ? "imperial" : units === "metric" ? "metric" : undefined,
+    details: flags.details === true,
+    limit: command.name === "training list" && flags.all !== true ? (requestedLimit ? Number(requestedLimit) : 100) : undefined,
+  };
+}
+
 async function pickIfNeeded(flags: Flags) {
   const storage = openStorageReadOnly();
   let resolved;
@@ -122,7 +132,7 @@ async function interactiveCommand(command: Command) {
     const result = await dispatch(command, flags, prompt, context => { selected = context; }, message => progress?.message(message));
     progress?.stop(failure(result) ? "Finished with issues" : "Provider request finished");
     const columns = Math.max(12, terminalWidth() - 8);
-    const content = resultBody(command, result, columns);
+    const content = resultBody(command, result, columns, viewOptions(command, flags));
     ui.note(selected ? `${resultContext(selected, columns)}\n\n${content}` : content, command.name);
   } catch (error) {
     progress?.stop("Request failed");
@@ -213,7 +223,7 @@ export async function main(argv: string[]) {
     try {
       result = await dispatch(request.command, request.values, tty() && !json ? prompt : undefined, context => { selected = context; }, message => spinner?.message(message));
     } finally { spinner?.stop(); }
-    console.log(json ? render(result) : resultView(request.command, result, selected));
+    console.log(json ? render(result) : resultView(request.command, result, selected, viewOptions(request.command, request.values)));
     if (failure(result)) process.exitCode = 1;
   } catch (error) {
     if (error instanceof Cancelled) { if (!json) ui.cancel("Cancelled"); return; }

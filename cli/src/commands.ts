@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { addAthlete, addSenderMapping, databaseHealth, finalSurgeCredentials, garminTokenPath, getSyncFreshness, listAthletes, listSenderMappings, loadSettings, migrateStorage, openStorage, openStorageReadOnly, removeAthlete, removeSenderMapping, resolveDatabasePath, saveSettings, selectAthlete, updateAthlete, type Athlete, type FootonDb } from "@footon/storage";
-import { ACTIVITY_TYPES, checkFinalSurge, getAthleteProfile, getCompletedActivities, recordCompletedActivity, setAthleteProfile, summarizeTrainingWeek, trainingPlan, type AthleteProfileInput } from "@footon/blocks";
+import { ACTIVITY_TYPES, checkFinalSurge, getAthleteProfile, getCompletedActivities, recordCompletedActivity, setAthleteProfile, summarizeTrainingRange, summarizeTrainingWeek, trainingPlan, type AthleteProfileInput } from "@footon/blocks";
 import { FoodDataCentralClient, dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
 import { VITALS_METRICS, deleteManualObservation, getLatestObservation, getObservations, observationInputSchema, recordObservation, summarizeVitals, updateManualObservation } from "@footon/vitals";
 import { FileTokenStore } from "@footon/garmin";
@@ -30,6 +30,8 @@ const opts = {
   atype: field("type", "Activity type", false, ACTIVITY_TYPES), fdc: field("fdc-id", "USDA food ID"), g: field("grams", "Quantity in grams"),
   sender: field("sender", "Trusted sender number (E.164)", true), note: field("note", "Note"),
 };
+const units: Field = { name: "units", description: "Distance units", choices: ["metric", "imperial"] };
+const details: Field = { name: "details", description: "Show every record field", boolean: true };
 export function value(flags: Flags, key: string): string | undefined { const v = flags[key]; return typeof v === "string" ? v : undefined; }
 function need(flags: Flags, key: string) { const v = value(flags,key); if (!v?.trim()) throw new Error(`--${key} is required`); return v; }
 function num(flags: Flags, key: string) {
@@ -48,10 +50,10 @@ function date(v: string) {
   return Temporal.PlainDate.from(v).toString();
 }
 function today(athlete: Athlete) { return Temporal.Now.plainDateISO(athlete.timezone).toString(); }
-function dateRange(flags: Flags, max = 3660) {
+function dateRange(flags: Flags) {
   const startDate = date(need(flags,"from")), endDate = date(need(flags,"to"));
   const diff = Temporal.PlainDate.from(startDate).until(endDate).days;
-  if (diff < 0 || diff >= max) throw new Error(`Choose an ordered range of at most ${max} dates`);
+  if (diff < 0) throw new Error("Choose an ordered date range");
   return { startDate, endDate };
 }
 function timestamp(flags: Flags) {
@@ -197,7 +199,13 @@ export const commands: Command[] = [
   scoped("training add", "Record a completed activity", [ {...opts.atype,required:true}, {...opts.at,required:true},field("duration","Elapsed seconds",true),field("moving","Moving seconds"),field("distance","Distance in metres"),opts.name,opts.note],true,(db,u,f)=>recordCompletedActivity(db,u.id,u.timezone,{
     activityType:need(f,"type") as typeof ACTIVITY_TYPES[number],startedAt:timestamp(f)!,durationSeconds:num(f,"duration")!,movingDurationSeconds:num(f,"moving"),distanceMeters:num(f,"distance"),name:value(f,"name"),note:value(f,"note"),
   })),
-  scoped("training list", "List completed activities", [...dates,opts.atype,field("limit","Maximum records (default 100)")],false,(db,u,f)=>getCompletedActivities(db,u.id,{...dateRange(f,90),activityType:value(f,"type") as typeof ACTIVITY_TYPES[number] | undefined},f.limit?integer(f,"limit",1,500):100)),
+  scoped("training list", "List completed activities", [...dates,opts.atype,units,details,
+    field("limit","Maximum records (default 100)"),{name:"all",description:"Return every activity in the range",boolean:true}],false,(db,u,f)=>{
+    if (f.all === true && value(f,"limit") !== undefined) throw new Error("Choose --all or --limit, not both");
+    const limit = f.all === true ? undefined : value(f,"limit") !== undefined ? integer(f,"limit",1,1_000_000) : 100;
+    return getCompletedActivities(db,u.id,{...dateRange(f),activityType:value(f,"type") as typeof ACTIVITY_TYPES[number] | undefined},limit);
+  }),
+  scoped("training summary", "Summarize completed activities over a range", [...dates,opts.atype,units],false,(db,u,f)=>summarizeTrainingRange(db,u.id,{...dateRange(f),activityType:value(f,"type") as typeof ACTIVITY_TYPES[number] | undefined})),
   scoped("training week", "Summarize weekly running", [opts.week],false,(db,u,f)=>{
     const week=summarizeTrainingWeek(db,u.id,u.timezone,f["week-of"]?date(need(f,"week-of")):undefined);
     return {...week,garmin:getSyncFreshness(db,u.id,"garmin","activities",week)};
@@ -217,9 +225,9 @@ export const commands: Command[] = [
     return updateManualObservation(db,u.id,need(f,"entry"),{...(amount===undefined?{}:{value:amount}),...(at===undefined?{}:{observedAt:at}),...(note===undefined?{}:{note:note||null})})??null;
   }),
   scoped("vitals remove", "Remove a manual observation", [entry,confirm],true,(db,u,f)=>{yes(f);return {removed:deleteManualObservation(db,u.id,need(f,"entry"))};}),
-  scoped("vitals list", "List physiological observations", [...dates,{...metric,required:false}],false,(db,u,f)=>getObservations(db,u.id,{...dateRange(f,90),metric:value(f,"metric") as typeof VITALS_METRICS[number] | undefined})),
+  scoped("vitals list", "List physiological observations", [...dates,{...metric,required:false}],false,(db,u,f)=>getObservations(db,u.id,{...dateRange(f),metric:value(f,"metric") as typeof VITALS_METRICS[number] | undefined})),
   scoped("vitals latest", "Get the latest observation for a metric", [metric],false,(db,u,f)=>getLatestObservation(db,u.id,need(f,"metric") as typeof VITALS_METRICS[number])??null),
-  scoped("vitals summary", "Summarize physiological observations", dates,false,(db,u,f)=>summarizeVitals(db,u.id,dateRange(f,90))),
+  scoped("vitals summary", "Summarize physiological observations", dates,false,(db,u,f)=>summarizeVitals(db,u.id,dateRange(f))),
   cmd("provider fdc set", "Configure FoodData Central without printing the key", [], async(_f,p)=>{const settings=loadSettings();settings.fdcApiKey=await credential("FOOTON_FDC_API_KEY","USDA API key",p);saveSettings(settings);return {configured:true};}),
   cmd("provider fdc clear", "Remove FoodData Central credentials", [confirm], f=>{yes(f);const settings=loadSettings();delete settings.fdcApiKey;saveSettings(settings);return {configured:false};}),
   scoped("provider final-surge set", "Configure Final Surge for an athlete", [],false, async(_db,u,_f,p)=>{

@@ -138,6 +138,56 @@ test("garmin backfill accepts --all or one complete explicit range", () => {
   expect(call("garmin", "backfill", "--help").stdout).toContain("--all");
 });
 
+test("historical training queries span any range with readable tables, details, and summaries", () => {
+  const { call } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  success(call("training", "add", "--type", "run", "--at", "2019-03-04T07:00:00Z", "--duration", "1800", "--moving", "1700", "--distance", "5000", "--name", "Old run", "--json"));
+  success(call("training", "add", "--type", "run", "--at", "2026-01-05T13:00:00Z", "--duration", "3600", "--moving", "3500", "--distance", "10000", "--name", "New run", "--json"));
+  success(call("vitals", "add", "--metric", "fatigue", "--value", "3", "--unit", "score_0_10", "--at", "2020-02-02T12:00:00Z", "--json"));
+
+  const range = ["--from", "2019-01-01", "--to", "2026-12-31"];
+  const records = success(call("training", "list", ...range, "--json")) as Record<string, unknown>[];
+  expect(records).toHaveLength(2);
+  expect(records[0]).toMatchObject({ name: "Old run", distanceMeters: 5000, movingDurationSeconds: 1700, localDate: "2019-03-04", source: "manual" });
+
+  const table = call("training", "list", ...range).stdout;
+  expect(table).toContain("Date");
+  expect(table).toContain("Activity");
+  expect(table).toContain("5.00 km");
+  expect(table).toContain("28:20");
+  expect(table).toContain("5:40 /km");
+  expect(table).toContain("2 activities");
+
+  const imperial = call("training", "list", ...range, "--units", "imperial").stdout;
+  expect(imperial).toContain("3.11 mi");
+  expect(imperial).toContain("/mi");
+
+  const details = call("training", "list", ...range, "--limit", "1", "--details").stdout;
+  expect(details).toContain("Details:");
+  expect(details).toContain("Started at:");
+  expect(details).toContain("Source key: Not recorded");
+  expect(details).toContain("showing up to 1");
+
+  expect(success(call("training", "list", ...range, "--limit", "1", "--json"))).toHaveLength(1);
+  expect(success(call("training", "list", ...range, "--all", "--json"))).toHaveLength(2);
+  expect(call("training", "list", ...range, "--all", "--limit", "5", "--json").code).toBe(1);
+
+  const summary = success(call("training", "summary", ...range, "--json")) as Record<string, unknown>;
+  expect(summary).toMatchObject({
+    startDate: "2019-01-01", endDate: "2026-12-31", activities: 2, activeDays: 2,
+    distanceMeters: 15000, movingSeconds: 5200, activitiesWithDistance: 2,
+  });
+  expect(summary.averagePaceSecondsPerKm).toBeCloseTo(5200 / 15, 6);
+  const summaryText = call("training", "summary", ...range).stdout;
+  expect(summaryText).toContain("15.00 km");
+  expect(summaryText).toContain("2 activities on 2 active days");
+  expect(summaryText).toContain("5:47 /km");
+  expect(call("training", "summary", ...range, "--units", "imperial").stdout).toContain("9.32 mi");
+
+  expect(success(call("vitals", "list", "--from", "2019-01-01", "--to", "2026-12-31", "--json"))).toHaveLength(1);
+});
+
 test("a failed athlete deletion preserves both providers' credentials", () => {
   const { home, call } = fixture({ FOOTON_FINAL_SURGE_EMAIL: "fixture@example.test", FOOTON_FINAL_SURGE_PASSWORD: "fixture-password" });
   success(call("init", "--json"));

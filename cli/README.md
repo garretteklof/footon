@@ -23,6 +23,19 @@ footon athlete race add --name 'Spring Classic' --event 10K --date 2026-05-10
 
 `athlete show` returns the complete profile with unrecorded values as `null` or empty lists. `athlete edit` also changes `--name` and `--timezone`; blank leaves a value unchanged and `:clear` erases it in the interactive prompts. Goals, personal records, and target races list, add, and remove under `athlete goal`, `athlete pr`, and `athlete race`. Trusted sender mappings stay under `identity` and are separate from these records.
 
+## Training history
+
+Local date ranges are not limited to the provider's sync window; any valid range works.
+
+```sh
+footon training list --from 2024-01-01 --to 2026-11-30
+footon training list --from 2024-01-01 --to 2026-11-30 --limit 25 --units imperial
+footon training list --from 2024-01-01 --to 2026-11-30 --details
+footon training summary --from 2020-01-01 --to 2026-12-31
+```
+
+`training list` prints an aligned table of local date, activity, distance, moving time, pace, and average heart rate. `--units metric|imperial` switches distance and pace, `--limit` caps the rows shown (default 100), and `--all` returns the whole range. `--details` adds every stored field below the table. `--json` always returns the complete records, so the table options never change machine output. `training summary` aggregates an arbitrary range without listing activities: activity and active-day counts, distance, moving and elapsed time, elevation, per-type counts, average pace, and heart rate.
+
 ## Active athlete
 
 ```sh

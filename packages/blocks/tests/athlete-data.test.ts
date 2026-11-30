@@ -7,6 +7,7 @@ import {
   getCompletedActivities,
   recordCompletedActivity,
   setAthleteProfile,
+  summarizeTrainingRange,
   upsertImportedActivity,
 } from "../src/index";
 
@@ -105,4 +106,30 @@ test("profile defaults and activity records remain distinct from planned workout
   });
   expect(x.sqlite.query("SELECT count(*) AS count FROM training_accounts").get()).toEqual({ count: 0 });
   expect(getCompletedActivities(x.db, x.alice, { startDate: "2026-10-20", endDate: "2026-10-20" })[0]?.distanceMeters).toBeNull();
+});
+
+test("range summaries aggregate any span without returning activities", () => {
+  const x = fixture();
+  recordCompletedActivity(x.db, x.alice, "America/Los_Angeles", {
+    activityType: "run", startedAt: "2020-01-01T15:00:00Z", durationSeconds: 3600, movingDurationSeconds: 3500,
+    distanceMeters: 10000, averageHeartRateBpm: 140, maxHeartRateBpm: 170,
+  });
+  recordCompletedActivity(x.db, x.alice, "America/Los_Angeles", {
+    activityType: "bike", startedAt: "2026-06-10T15:00:00Z", durationSeconds: 1800, movingDurationSeconds: 1800,
+    distanceMeters: 20000, elevationGainMeters: 100,
+  });
+
+  const summary = summarizeTrainingRange(x.db, x.alice, { startDate: "2019-01-01", endDate: "2026-12-31" });
+  expect(summary).toMatchObject({
+    startDate: "2019-01-01", endDate: "2026-12-31", activityType: null, activities: 2, activeDays: 2,
+    elapsedSeconds: 5400, movingSeconds: 5300, distanceMeters: 30000, elevationGainMeters: 100,
+    activitiesWithDistance: 2, activitiesWithMovingTime: 2, averageHeartRateBpm: 140, maxHeartRateBpm: 170,
+  });
+  expect(summary.averagePaceSecondsPerKm).toBeCloseTo(5300 / 30, 6);
+  expect(summary.byType).toMatchObject({ run: 1, bike: 1, swim: 0 });
+
+  expect(summarizeTrainingRange(x.db, x.alice, { startDate: "2019-01-01", endDate: "2026-12-31", activityType: "run" }))
+    .toMatchObject({ activityType: "run", activities: 1, distanceMeters: 10000 });
+  expect(summarizeTrainingRange(x.db, x.alice, { startDate: "2030-01-01", endDate: "2030-12-31" }))
+    .toMatchObject({ activities: 0, activeDays: 0, distanceMeters: 0, averagePaceSecondsPerKm: null, averageHeartRateBpm: null });
 });

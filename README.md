@@ -35,7 +35,7 @@ Run `footon --help` for the command list or `footon <group or command> --help` f
 | `init`, `db status`, `db migrate`, `doctor` | Initialize explicitly; inspect migration and integration state. |
 | `athlete` | Create and select athletes; show and edit the profile, background, goals, PRs, and target races. |
 | `identity` | Manage optional trusted BlueBubbles sender mappings. |
-| `training` | Record and list completed activities, summarize runs, and optionally read the Final Surge plan. |
+| `training` | Record and list completed activities; summarize a week or any date range, with metric or imperial tables. |
 | `food` | Search and log USDA foods; correct and summarize local records. Search, new records, and changing a food selection require USDA credentials; existing records and quantity/time corrections do not. |
 | `vitals` | Record, correct, list, and summarize observations; imported rows cannot be edited as manual records. |
 | `provider`, `garmin` | Configure optional integrations, import Garmin history, and inspect query coverage. |

@@ -231,3 +231,45 @@ export function summarizeTrainingWeek(db: FootonDb, userId: string, timezone: st
     runsWithMovingTime: movingTimes.length,
   };
 }
+
+/** Totals over any date range; per-activity records stay in getCompletedActivities. */
+export function summarizeTrainingRange(db: FootonDb, userId: string, range: CompletedActivityRange) {
+  const activities = getCompletedActivities(db, userId, range);
+  const byType = Object.fromEntries(ACTIVITY_TYPES.map(type => [type, 0])) as Record<typeof ACTIVITY_TYPES[number], number>;
+  const activeDays = new Set<string>();
+  let elapsedSeconds = 0, movingSeconds = 0, distanceMeters = 0, elevationGainMeters = 0;
+  let activitiesWithDistance = 0, activitiesWithMovingTime = 0;
+  let pacedSeconds = 0, pacedMeters = 0;
+  let heartRateSum = 0, heartRateCount = 0, maxHeartRateBpm: number | null = null;
+  for (const row of activities) {
+    byType[row.activityType]++;
+    activeDays.add(row.localDate);
+    elapsedSeconds += row.durationSeconds;
+    if (row.movingDurationSeconds !== null) { movingSeconds += row.movingDurationSeconds; activitiesWithMovingTime++; }
+    if (row.distanceMeters !== null) { distanceMeters += row.distanceMeters; activitiesWithDistance++; }
+    if (row.movingDurationSeconds !== null && row.distanceMeters !== null) {
+      pacedSeconds += row.movingDurationSeconds;
+      pacedMeters += row.distanceMeters;
+    }
+    if (row.elevationGainMeters !== null) elevationGainMeters += row.elevationGainMeters;
+    if (row.averageHeartRateBpm !== null) { heartRateSum += row.averageHeartRateBpm; heartRateCount++; }
+    if (row.maxHeartRateBpm !== null) maxHeartRateBpm = Math.max(maxHeartRateBpm ?? 0, row.maxHeartRateBpm);
+  }
+  return {
+    startDate: range.startDate,
+    endDate: range.endDate,
+    activityType: range.activityType ?? null,
+    activities: activities.length,
+    activeDays: activeDays.size,
+    byType,
+    elapsedSeconds,
+    movingSeconds,
+    distanceMeters,
+    elevationGainMeters,
+    activitiesWithDistance,
+    activitiesWithMovingTime,
+    averagePaceSecondsPerKm: pacedMeters > 0 ? pacedSeconds / (pacedMeters / 1000) : null,
+    averageHeartRateBpm: heartRateCount ? Math.round(heartRateSum / heartRateCount) : null,
+    maxHeartRateBpm,
+  };
+}

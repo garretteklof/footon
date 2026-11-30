@@ -139,11 +139,112 @@ function dataLines(result: unknown, columns: number, depth = 0): string[] {
   });
 }
 
-export function resultBody(command: Command, result: unknown, columns: number) {
+export type ViewOptions = { units?: "metric" | "imperial"; details?: boolean; limit?: number };
+
+const METERS_PER_MILE = 1609.344;
+const count = (value: number) => new Intl.NumberFormat("en-US").format(value);
+const titleCase = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+function distance(meters: number | null, units: "metric" | "imperial") {
+  if (meters === null) return "–";
+  return units === "imperial" ? `${(meters / METERS_PER_MILE).toFixed(2)} mi` : `${(meters / 1000).toFixed(2)} km`;
+}
+function duration(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = Math.round(seconds % 60);
+  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}` : `${minutes}:${String(remainder).padStart(2, "0")}`;
+}
+function pace(secondsPerKm: number, units: "metric" | "imperial") {
+  const perUnit = units === "imperial" ? secondsPerKm * METERS_PER_MILE / 1000 : secondsPerKm;
+  const rounded = Math.round(perUnit);
+  return `${Math.floor(rounded / 60)}:${String(rounded % 60).padStart(2, "0")} /${units === "imperial" ? "mi" : "km"}`;
+}
+function truncate(text: string, limit: number) {
+  if (width(text) <= limit) return text;
+  let clipped = "";
+  for (const char of text) {
+    if (width(clipped + char) > limit - 1) break;
+    clipped += char;
+  }
+  return `${clipped}…`;
+}
+
+type ActivityRow = {
+  localDate: string; name: string | null; activityType: string;
+  distanceMeters: number | null; movingDurationSeconds: number | null;
+  durationSeconds: number; averageHeartRateBpm: number | null;
+};
+
+function activityTable(rows: ActivityRow[], columns: number, units: "metric" | "imperial") {
+  const header = ["Date", "Activity", "Distance", "Moving", "Pace", "HR"];
+  if (!rows.length) return block("No activities", columns);
+  const cells = rows.map(row => {
+    const moving = row.movingDurationSeconds ?? row.durationSeconds;
+    const rowPace = row.distanceMeters && row.distanceMeters > 0 && moving > 0 ? moving / (row.distanceMeters / 1000) : null;
+    return [
+      row.localDate,
+      row.name ?? titleCase(row.activityType),
+      distance(row.distanceMeters, units),
+      duration(moving),
+      rowPace === null ? "–" : pace(rowPace, units),
+      row.averageHeartRateBpm === null ? "–" : String(row.averageHeartRateBpm),
+    ];
+  });
+  const right = new Set([2, 3, 4, 5]);
+  const widths = header.map((cell, index) => Math.max(width(cell), ...cells.map(row => width(row[index]))));
+  // The name column absorbs the remaining width; numeric columns keep their natural size.
+  const fixed = widths.reduce((sum, cell, index) => sum + (index === 1 ? 0 : cell), 0) + 2 * (header.length - 1);
+  widths[1] = Math.max(8, Math.min(widths[1], columns - fixed));
+  const line = (values: string[]) => values.map((cell, index) =>
+    right.has(index) ? cell.padStart(widths[index]) : truncate(cell, widths[index]).padEnd(widths[index])).join("  ");
+  return [line(header), widths.map(cell => "─".repeat(cell)).join("  "), ...cells.map(line)].join("\n");
+}
+
+function trainingBody(result: unknown, columns: number, options: ViewOptions) {
+  const rows = result as ActivityRow[];
+  const lines = [activityTable(rows, columns, options.units ?? "metric")];
+  if (rows.length) {
+    const limit = options.limit === undefined ? "" : ` (showing up to ${count(options.limit)}; use --limit or --all for more)`;
+    lines.push("", `${count(rows.length)} ${rows.length === 1 ? "activity" : "activities"}${limit}`);
+  }
+  if (options.details) {
+    lines.push("", "Details:", ...rows.flatMap((row, index) =>
+      ["", `${index + 1}. ${row.localDate} ${row.name ?? titleCase(row.activityType)}`, dataLines(row, columns, 1).join("\n")]));
+  }
+  return lines.join("\n");
+}
+
+type RangeSummary = {
+  startDate: string; endDate: string; activityType: string | null;
+  activities: number; activeDays: number; byType: Record<string, number>;
+  elapsedSeconds: number; movingSeconds: number; distanceMeters: number; elevationGainMeters: number;
+  activitiesWithDistance: number; activitiesWithMovingTime: number;
+  averagePaceSecondsPerKm: number | null; averageHeartRateBpm: number | null; maxHeartRateBpm: number | null;
+};
+
+function summaryBody(result: unknown, columns: number, units: "metric" | "imperial") {
+  const summary = result as RangeSummary;
+  const ground = summary.activitiesWithDistance === 0 ? "–" : distance(summary.distanceMeters, units);
+  const elevation = summary.elevationGainMeters === 0 ? "–"
+    : units === "imperial" ? `${count(Math.round(summary.elevationGainMeters * 3.28084))} ft` : `${count(Math.round(summary.elevationGainMeters))} m`;
+  const types = Object.entries(summary.byType).filter(([, total]) => total > 0).map(([type, total]) => `${type} ${count(total)}`).join(", ") || "–";
+  return [
+    `${summary.startDate} to ${summary.endDate}${summary.activityType ? ` · ${summary.activityType}` : ""}`,
+    `${count(summary.activities)} activities on ${count(summary.activeDays)} active days`,
+    `Distance: ${ground} · Moving: ${duration(summary.movingSeconds)} · Elapsed: ${duration(summary.elapsedSeconds)}`,
+    `Pace: ${summary.averagePaceSecondsPerKm === null ? "–" : pace(summary.averagePaceSecondsPerKm, units)} · Avg HR: ${summary.averageHeartRateBpm ?? "–"} · Max HR: ${summary.maxHeartRateBpm ?? "–"}`,
+    `Elevation: ${elevation}`,
+    `By type: ${types}`,
+  ].map(line => block(line, columns)).join("\n");
+}
+
+export function resultBody(command: Command, result: unknown, columns: number, options: ViewOptions = {}) {
   if (/^athlete (use|current|clear)$/.test(command.name)) {
     const selection = result as { active: Athlete | null; staleId?: string };
     return block(selection.active ? `Active athlete: ${athleteLabel(selection.active)}` : selection.staleId ? `Saved athlete ${selection.staleId} no longer exists. Run footon athlete use to select another athlete, or athlete clear to reset.` : "No active athlete saved.", columns);
   }
+  if (command.name === "training list") return trainingBody(result, columns, options);
+  if (command.name === "training summary") return summaryBody(result, columns, options.units ?? "metric");
   if (command.name === "garmin backfill") return historyBody(result as SyncReport, columns);
   return dataLines(result, columns).join("\n");
 }
@@ -172,7 +273,7 @@ export function resultContext(context: AthleteContext, columns: number) {
   return [block(athleteLine(context), columns), ...(context.staleId ? [block(`Saved athlete ${context.staleId} no longer exists.`, columns)] : [])].join("\n");
 }
 
-export function resultView(command: Command, result: unknown, context?: AthleteContext) {
+export function resultView(command: Command, result: unknown, context?: AthleteContext, options: ViewOptions = {}) {
   const columns = terminalWidth();
-  return [wrap(`Footon · ${command.name}`, columns).map(bold).join("\n"), ...(context ? [resultContext(context, columns)] : []), "", resultBody(command, result, columns)].join("\n");
+  return [wrap(`Footon · ${command.name}`, columns).map(bold).join("\n"), ...(context ? [resultContext(context, columns)] : []), "", resultBody(command, result, columns, options)].join("\n");
 }

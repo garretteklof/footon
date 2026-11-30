@@ -30,6 +30,8 @@ Provider refresh occurs only when a caller invokes the package API. This package
 
 `recordCompletedActivity` and `getCompletedActivities` provide a small, provider-neutral activity history. Each activity stores its type, start time, local date, timezone, duration, and optional distance, elevation, name, and note. Imported records can include a provider name and stable source key. The source key prevents duplicate imports for the same user and provider.
 
-Completed activities remain separate from scheduled workouts and profile goals. This package does not calculate weekly mileage, readiness, or other derived training statistics.
+`summarizeTrainingRange` totals any valid date range without returning individual records: activity and active-day counts, distance, moving and elapsed time, elevation, per-type counts, average pace, and heart rate. `summarizeTrainingWeek` reports the same kind of totals for runs in one week.
+
+Completed activities remain separate from scheduled workouts and profile goals. This package does not derive readiness or other training-load statistics.
 
 The profile and activity schemas live in `src/db/athlete-schema.ts`. The package uses the shared `@footon/storage` connection. It does not call Garmin or Final Surge while it records or reads this data.
