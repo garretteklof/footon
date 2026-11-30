@@ -17,11 +17,15 @@
       "default": "./src/schema.ts"
     }
   },
-  "files": ["src", "drizzle", "drizzle.config.ts", "README.md", "package.json"],
+  "files": [
+    "src",
+    "drizzle",
+    "drizzle.config.ts",
+    "README.md",
+    "package.json"
+  ],
   "scripts": {
     "db:generate": "drizzle-kit generate --config drizzle.config.ts",
-    "db:baseline": "bun src/baseline.ts",
-    "db:migrate": "bun src/migrate.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests drizzle.config.ts",

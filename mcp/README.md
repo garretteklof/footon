@@ -1,16 +1,10 @@
 # @footon/mcp
 
-`@footon/mcp` is the local stdio application for Hermes. It composes `@footon/fuel`, `@footon/blocks`, and `@footon/vitals`. None of these domain packages depends on MCP or another domain. MCP owns transport, tool registration, input validation, and trusted-sender authorization. `@footon/storage` owns the shared SQLite connection and migrations.
+This local stdio application composes the same Fuel, Blocks, Vitals, and Storage APIs as the Footon CLI. It owns transport, tool registration, and trusted-sender authorization. It does not initialize SQLite, apply migrations, or seed athletes.
 
-Run it from the repository root with `bun run start:mcp`. The legacy `bun run start:fueld_b` command remains as an alias for existing Hermes configuration.
+Build the workspace first. Configure the gateway to run `bun --no-env-file /absolute/path/to/footon/mcp/src/index.ts` as the Footon user. From the repository root, `bun run mcp` is a convenience launcher; protocol messages go to stdout, diagnostics to stderr. Set the effective `FOOTON_HOME` (and `FOOTON_DB_PATH` if used) to match the CLI. See the [root README](../README.md) for state paths and provider setup. FDC and Final Surge credentials are optional; tools requiring them report missing configuration when called.
 
-Configuration and SQLite locations are local to the monorepo:
-
-- The server reads the root configuration from `config.local.json`. The file must contain `fdcApiKey` and exactly two entries in `users`. Each user needs `name`, `phone`, and an IANA `timezone`. Training credentials are optional. The file contains credentials and is Git-ignored. MCP sets its permissions to owner-only at startup. Domain packages receive only the settings they need.
-- The server opens the shared `packages/storage/db/foot.sqlite` database. Set `FOOTON_DB_PATH` to override it. MCP does not create the database or run migrations at startup. Run `bun run db:migrate` before startup when you add migrations.
-- Fuel owns the `food_logs` schema and persistence APIs. Blocks owns training, athletic profiles, performance records, goals, and completed activities. Vitals owns physiological observations. `@footon/storage` provides the shared connection and migration infrastructure.
-
-The server keeps its existing tool names, trusted BlueBubbles sender metadata key, owner checks, and stdio transport. Hermes supplies the sender in MCP `_meta`. Private tools accept direct messages only. The server maps the sender phone number to a configured user. Tool inputs do not accept user IDs. Unknown senders fail closed.
+Provision the athlete with `footon athlete add`, then use `footon identity add --athlete ID --sender NUMBER` to map a verified BlueBubbles number. The trusted gateway must attach `com.hermarium/trusted-sender` in MCP `_meta` from verified direct-message context, not from model or user input. Private tool requests accept only mapped BlueBubbles direct-message senders, even with one athlete. Missing, unknown, and group identities are refused. Keep the process on a trusted local stdio connection; Footon does not independently authenticate the transport's metadata. USDA catalog lookups do not access private records.
 
 ## Tools
 
@@ -37,4 +31,4 @@ The new training reads are local-only. Weekly totals count recorded runs, includ
 
 The Vitals tools resolve the user from the trusted sender. They do not accept user IDs, source names, or source keys. Provider imports use the Vitals package directly, outside MCP.
 
-The tests use temporary databases and mocked USDA and Final Surge responses. The live USDA test is skipped by default. Set `FOOD_DATA_CENTRAL_LIVE_TEST=1` to enable it explicitly. Do not set this variable during offline checks.
+Tests use isolated SQLite databases and synthetic provider data. Only the Fuel package has an opt-in live USDA test; the MCP tests do not use real credentials.

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { migrateDatabase, openStorage, upsertUsers, type StorageConnection } from "@footon/storage";
+import { migrateDatabase, openStorage, addAthlete, type StorageConnection } from "@footon/storage";
 import {
   deleteManualObservation,
   getLatestObservation,
@@ -18,10 +18,10 @@ function fixture() {
   const storage = openStorage(":memory:");
   migrateDatabase(storage.db);
   connections.push(storage);
-  upsertUsers(storage.db, [
+  for (const user of [
     { id: "alice", name: "Alice", timezone: "America/Los_Angeles" },
     { id: "bob", name: "Bob", timezone: "UTC" },
-  ]);
+  ]) addAthlete(storage.db, user);
   return { db: storage.db, sqlite: storage.sqlite };
 }
 

@@ -1,4 +1,4 @@
-export { trainingPlan } from "./plans";
+export { checkFinalSurge, trainingPlan } from "./plans";
 export { getAthleteProfile, setAthleteProfile, athleteProfileSchema } from "./athlete-profile";
 export type { AthleteProfile, AthleteProfileInput, AthleteProfileRecord } from "./athlete-profile";
 export { ACTIVITY_TYPES, completedActivityInputSchema, getCompletedActivities, recordCompletedActivity, summarizeTrainingWeek, upsertImportedActivity } from "./activities";

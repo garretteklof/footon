@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { getCompletedActivities } from "@footon/blocks";
-import { getSyncFreshness, migrateDatabase, openStorage, syncAttempts, syncState, upsertUsers, type StorageConnection } from "@footon/storage";
+import { getSyncFreshness, migrateDatabase, openStorage, syncAttempts, syncState, addAthlete, type StorageConnection } from "@footon/storage";
 import { getObservations } from "@footon/vitals";
 import { bindGarminAccount } from "../src/account";
 import { getIncrementalRange, runGarminIncrementalSync, runGarminSync, type GarminSyncClient } from "../src/sync";
@@ -17,7 +17,7 @@ function fixture() {
     { id: "alice", name: "Alice", timezone: "America/Los_Angeles" },
     { id: "bob", name: "Bob", timezone: "UTC" },
   ];
-  upsertUsers(storage.db, users);
+  for (const user of users) addAthlete(storage.db, user);
   storage.sqlite.query("INSERT INTO identities (platform, external_id, user_id) VALUES ('garmin','101','alice')").run();
   return { db: storage.db, sqlite: storage.sqlite, users };
 }

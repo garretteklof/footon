@@ -1,11 +1,10 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { drizzle, type BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
-import { sql } from "drizzle-orm";
-import { users } from "./schema";
+import { resolveFootonHome } from "./settings";
 
 export type FootonDb = BunSQLiteDatabase<Record<string, never>>;
 export type StorageConnection = {
@@ -15,26 +14,24 @@ export type StorageConnection = {
   close: () => void;
 };
 
-const packageDatabasePath = fileURLToPath(new URL("../db/foot.sqlite", import.meta.url));
 const migrationsFolder = fileURLToPath(new URL("../drizzle", import.meta.url));
 
 export function resolveDatabasePath(path?: string) {
   const configuredPath = path ?? process.env.FOOTON_DB_PATH;
-  if (!configuredPath) return packageDatabasePath;
+  if (!configuredPath) return join(resolveFootonHome(), "foot.sqlite");
   return configuredPath === ":memory:" ? configuredPath : resolve(configuredPath);
 }
 
 function prepareDirectory(path: string) {
   const directory = dirname(path);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  chmodSync(directory, 0o700);
 }
 
 function connect(path: string, create: boolean, readOnly = false): StorageConnection {
   const memory = path === ":memory:";
   if (!memory) {
     if (!create && !existsSync(path)) {
-      throw new Error(`Footon database not found at ${path}; run the explicit database migration command to initialize it`);
+      throw new Error(`Footon database not found at ${path}; run footon init`);
     }
     if (create) prepareDirectory(path);
   }
@@ -83,19 +80,20 @@ export function migrateStorage(path?: string) {
   }
 }
 
-export function upsertUsers(db: FootonDb, configuredUsers: readonly { id: string; name: string; timezone: string }[]) {
-  if (configuredUsers.length === 0) return;
-  const createdAt = new Date().toISOString();
-  db.insert(users).values(configuredUsers.map(user => ({
-    id: user.id,
-    createdAt,
-    displayName: user.name,
-    timezone: user.timezone,
-  }))).onConflictDoUpdate({
-    target: users.id,
-    set: {
-      displayName: sql`excluded.display_name`,
-      timezone: sql`excluded.timezone`,
-    },
-  }).run();
+export function databaseHealth() {
+  const path = resolveDatabasePath();
+  if (!existsSync(path)) return { path, status: "not_initialized", ok: false } as const;
+  const connection = openStorageReadOnly(path);
+  try {
+    const integrity = connection.sqlite.query<{ quick_check: string }, []>("PRAGMA quick_check").all();
+    const foreignKeyViolations = connection.sqlite.query("PRAGMA foreign_key_check").all().length;
+    const table = connection.sqlite.query("SELECT 1 FROM sqlite_master WHERE name='__drizzle_migrations'").get();
+    const applied = table ? connection.sqlite.query<{ created_at: number }, []>("SELECT created_at FROM __drizzle_migrations ORDER BY created_at").all().map(row => row.created_at) : [];
+    const journal = JSON.parse(readFileSync(join(migrationsFolder, "meta", "_journal.json"), "utf8")) as { entries: { when: number }[] };
+    const expected = journal.entries.map(row => row.when);
+    const prefix = applied.every((when, i) => when === expected[i]);
+    const healthy = integrity.length === 1 && integrity[0].quick_check === "ok" && foreignKeyViolations === 0 && prefix;
+    const ok = healthy && applied.length === expected.length;
+    return { path, ok, status: ok ? "ready" : healthy ? "migrations_pending" : "invalid", applied: applied.length, expected: expected.length, foreignKeyViolations } as const;
+  } finally { connection.close(); }
 }
