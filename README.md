@@ -2,16 +2,18 @@
 
 A local Bun application for running history, training plans, nutrition, and physiology. Use the terminal directly, or connect the independent MCP application to a trusted Hermes gateway.
 
-## First run
+## Install
 
-Requires Bun 1.4.4 or later. From the checkout:
+Requires Bun 1.4.4 or later.
 
 ```sh
-bun install --frozen-lockfile --no-env-file
-bun run build
-export PATH="$PWD/node_modules/.bin:$PATH"
+./scripts/install-cli.sh
 footon
 ```
+
+`scripts/install-cli.sh` installs the dependencies, builds the packages, packs the checkout, and installs the tarball globally with Bun. It then verifies the installed command from a temporary directory, including migrations against a throwaway home. Rerun it after updating the checkout to refresh the installed command. The tarball includes only the CLI and package sources, builds, and migrations, so local state such as `config.local.json`, `settings.json`, and Garmin tokens is never installed. If `~/.bun/bin` is not on `PATH`, add it. `bun link` only registers the package without installing its dependencies, and a bare `bun add -g .` can hardlink ignored files into the global package, so use the installer.
+
+## First run
 
 The guided flow initializes SQLite, creates the first athlete, and offers optional profile and provider setup. Nothing requires a messaging identity, provider credentials, or hand-edited JSON. For shell scripts, use the same commands directly:
 

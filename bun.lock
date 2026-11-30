@@ -4,9 +4,14 @@
   "workspaces": {
     "": {
       "name": "footon",
-      "devDependencies": {
-        "@footon/cli": "workspace:*",
-        "@footon/garmin": "workspace:*",
+      "dependencies": {
+        "@clack/prompts": "1.9.0",
+        "@footon/blocks": "file:packages/blocks",
+        "@footon/fuel": "file:packages/fuel",
+        "@footon/garmin": "file:packages/garmin",
+        "@footon/storage": "file:packages/storage",
+        "@footon/sync": "file:packages/sync",
+        "@footon/vitals": "file:packages/vitals",
       },
     },
     "cli": {

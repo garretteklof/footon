@@ -7,6 +7,17 @@
     "mcp",
     "cli"
   ],
+  "bin": {
+    "footon": "./cli/src/index.ts"
+  },
+  "files": [
+    "cli/src",
+    "packages/*/src",
+    "packages/*/dist",
+    "packages/*/package.json",
+    "packages/storage/drizzle",
+    "README.md"
+  ],
   "scripts": {
     "build": "bun run --filter @footon/garmin build && bun run --filter @footon/fuel build && bun run --filter @footon/blocks build && bun run --filter @footon/vitals build",
     "mcp": "bun --no-env-file mcp/src/index.ts",
@@ -14,8 +25,13 @@
     "typecheck": "bun run build && bun run --sequential --filter '*' typecheck",
     "check": "bun run typecheck && bun run --sequential --filter '*' lint && bun run test"
   },
-  "devDependencies": {
-    "@footon/garmin": "workspace:*",
-    "@footon/cli": "workspace:*"
+  "dependencies": {
+    "@clack/prompts": "1.9.0",
+    "@footon/blocks": "file:packages/blocks",
+    "@footon/fuel": "file:packages/fuel",
+    "@footon/garmin": "file:packages/garmin",
+    "@footon/storage": "file:packages/storage",
+    "@footon/sync": "file:packages/sync",
+    "@footon/vitals": "file:packages/vitals"
   }
 }
