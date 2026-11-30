@@ -2,36 +2,49 @@ import { parseArgs } from "node:util";
 import * as ui from "@clack/prompts";
 import { databaseHealth, listAthletes, openStorageReadOnly } from "@footon/storage";
 import { commands, value, type Command, type Flags, type Prompt } from "./commands";
+import { activeAthlete, resolveCliAthlete, type AthleteContext } from "./athlete-context";
+import { athleteLabel, children, help, plainText, resultBody, resultContext, resultView, terminalWidth } from "./presentation";
 
 const tty = () => process.stdin.isTTY && process.stdout.isTTY;
 class Cancelled extends Error {}
 const take = <T>(v: T): Exclude<T, symbol> => { if (typeof v === "symbol") throw new Cancelled(); return v as Exclude<T, symbol>; };
 const prompt: Prompt = async (message, secret) => take(await (secret ? ui.password({ message, validate: v => v?.trim() ? undefined : "Required" }) : ui.text({ message, validate: v => v?.trim() ? undefined : "Required" })));
 
-function showHelp(prefix = "") {
-  const choices = commands.filter(command => !prefix || command.name === prefix || command.name.startsWith(prefix + " "));
-  if (!choices.length) throw new Error("Unknown command; run footon --help");
-  const one = choices.length === 1;
-  console.log(`Footon\n\n${choices.map(c => `  footon ${c.name}${one && c.fields.length ? " " + c.fields.map(f => (f.required ? "" : "[") + `--${f.name}${f.boolean ? "" : " VALUE"}` + (f.required ? "" : "]")).join(" ") : ""}  ${c.description}`).join("\n")}\n\nOptions: --athlete ID selects an athlete; --json writes machine-readable output.\nNo arguments starts guided mode on a terminal.`);
-}
 function parse(argv: string[]) {
   if (argv[0] === "--json") argv = [...argv.slice(1), "--json"];
   const flagAt = argv.findIndex(x => x.startsWith("-"));
   const n = flagAt < 0 ? argv.length : flagAt;
-  const name = argv.slice(0, n).join(" ");
-  if (argv.includes("--help")) return { help: name } as const;
-  const command = commands.find(c => c.name === name);
-  if (!command) throw new Error("Unknown command; run footon --help");
-  const common = { json: { type: "boolean" }, ...(command.athlete || command.name === "doctor" ? { athlete: { type: "string" as const } } : {}) } as const;
-  const { values } = parseArgs({ args: argv.slice(n), allowPositionals: false, strict: true, options: {
-    ...common, ...Object.fromEntries(command.fields.map(f => [f.name, { type: f.boolean ? "boolean" : "string" }])),
+  const words = argv.slice(0, n);
+  const full = words.join(" ");
+  const command = commands.find(c => c.name === full || (c.argument && full.startsWith(`${c.name} `)));
+  const name = command?.name ?? full;
+  if (!command && name && !children(name).length) throw new Error(`Unknown command: ${name}. Run footon --help.`);
+  const flagsAt = command ? command.name.split(" ").length : words.length;
+  const { values, positionals } = parseArgs({ args: argv.slice(flagsAt), allowPositionals: !!command?.argument, strict: true, options: {
+    help: { type: "boolean", short: "h" },
+    json: { type: "boolean" },
+    ...(command ? {
+      ...(command.athlete ? { athlete: { type: "string" as const } } : {}),
+      ...Object.fromEntries(command.fields.map(f => [f.name, { type: f.boolean ? "boolean" : "string" }])),
+    } : {}),
   } });
   const flags: Flags = {};
   for (const [key, v] of Object.entries(values)) {
     if (Array.isArray(v)) throw new Error(`Repeat ${key} only once`);
     flags[key] = v;
   }
-  return { command, values: flags } as const;
+  if (command?.argument) {
+    if (positionals.length > 1) throw new Error("Expected at most one athlete ID");
+    flags[command.argument.name] = positionals[0];
+  }
+  if (command?.athlete === "diagnostic" && flags.live === "fdc" && flags.athlete !== undefined) {
+    throw new Error("--athlete does not apply to the application-wide USDA check");
+  }
+  if (flags.help || !command) {
+    if (flags.json) throw new Error("--json is for command results; omit it for help");
+    return { kind: "help", name, command } as const;
+  }
+  return { kind: "run", command, values: flags } as const;
 }
 function checkFields(command: Command, flags: Flags) {
   for (const field of command.fields) {
@@ -40,35 +53,44 @@ function checkFields(command: Command, flags: Flags) {
     if (field.choices && input !== undefined && !field.choices.includes(input)) throw new Error(`--${field.name} must be one of: ${field.choices.join(", ")}`);
   }
 }
+function readContext() {
+  const storage = openStorageReadOnly();
+  try { return activeAthlete(storage.db); } finally { storage.close(); }
+}
+
 async function chooseAthlete() {
   const storage = openStorageReadOnly();
   let athletes;
   try { athletes = listAthletes(storage.db); } finally { storage.close(); }
   if (!athletes.length) throw new Error("No athletes. Create one first.");
-  if (athletes.length === 1) return athletes[0].id;
-  return take(await ui.autocomplete({ message: "Athlete", options: athletes.map(a => ({ value: a.id, label: a.name, hint: a.id })) }));
+  return take(await ui.autocomplete({ message: "Select an athlete", options: athletes.map(a => ({ value: a.id, label: athleteLabel(a) })) }));
 }
 function failure(result: unknown) {
   if (typeof result !== "object" || result === null) return false;
   if ("ok" in result && result.ok === false || "success" in result && result.success === false || "removed" in result && result.removed === false) return true;
   return "issues" in result && Array.isArray(result.issues) && result.issues.length > 0;
 }
-async function dispatch(command: Command, flags: Flags, ask?: Prompt): Promise<unknown> {
+async function dispatch(command: Command, flags: Flags, ask?: Prompt, onAthlete?: (context: AthleteContext) => void): Promise<unknown> {
   checkFields(command, flags);
-  return await command.run(flags, ask);
+  return await command.run(flags, ask, onAthlete);
 }
 const render = (result: unknown) => JSON.stringify(result ?? null, null, 2);
-function display(result: unknown, indent = ""): string {
-  if (result == null) return indent + "Not recorded";
-  if (Array.isArray(result)) return result.length ? result.map((item: unknown, i) => `${indent}${i+1}.\n${display(item,indent+"   ")}`).join("\n") : indent + "No records";
-  if (typeof result !== "object") return indent + (typeof result === "string" ? result : JSON.stringify(result));
-  return Object.entries(result).map(([key, item]: [string, unknown]) => {
-    const label = key.replaceAll("_"," ").replace(/([a-z])([A-Z])/g,"$1 $2").toLowerCase();
-    return item !== null && typeof item === "object" ? `${indent}${label}\n${display(item, indent + "  ")}` : `${indent}${label}: ${display(item)}`;
-  }).join("\n");
+
+async function pickIfNeeded(flags: Flags) {
+  const storage = openStorageReadOnly();
+  let resolved;
+  try { resolved = resolveCliAthlete(storage.db, undefined, false); } finally { storage.close(); }
+  if (!resolved) flags.athlete = await chooseAthlete();
+  return resolved;
 }
+
 async function interactiveCommand(command: Command) {
-  const flags: Flags = command.athlete ? { athlete: await chooseAthlete() } : {};
+  const flags: Flags = {};
+  if (command.argument) flags[command.argument.name] = await chooseAthlete();
+  if (command.athlete === "required") {
+    const target = await pickIfNeeded(flags);
+    if (target) ui.log.info(resultContext(target, Math.max(12, terminalWidth() - 5)));
+  }
   for (const field of command.fields) {
     if (field.boolean) {
       const picked = take(await ui.confirm({ message: field.description, initialValue: false }));
@@ -91,14 +113,17 @@ async function interactiveCommand(command: Command) {
     }
   }
   if (command.name === "profile edit" && flags.background === undefined && flags.preferences === undefined) return;
-  if (command.name === "doctor" && (flags.live === "garmin" || flags.live === "final-surge")) flags.athlete = await chooseAthlete();
+  if (command.athlete === "diagnostic" && (flags.live === "garmin" || flags.live === "final-surge")) await pickIfNeeded(flags);
   const remote = /^(training plan|food (search|log)|garmin (bind|sync|backfill))$/.test(command.name) || !!flags.live;
   const progress = remote ? ui.spinner() : undefined;
   progress?.start("Contacting provider");
   try {
-    const result = await dispatch(command, flags, prompt);
+    let selected: AthleteContext | undefined;
+    const result = await dispatch(command, flags, prompt, context => { selected = context; });
     progress?.stop(failure(result) ? "Finished with issues" : "Provider request finished");
-    ui.note(display(result), command.name);
+    const columns = Math.max(12, terminalWidth() - 8);
+    const content = resultBody(command, result, columns);
+    ui.note(selected ? `${resultContext(selected, columns)}\n\n${content}` : content, command.name);
   } catch (error) {
     progress?.stop("Request failed");
     throw error;
@@ -136,22 +161,36 @@ async function interactive() {
       catch (error) { if (!(error instanceof Cancelled)) throw error; }
     }
   }
-  const groups = [...new Set(commands.map(c => c.name.split(" ")[0]))].filter(g => g !== "init");
+  const domains = children().filter(item => item.name !== "init");
   for (;;) {
     let group: string;
-    try { group = take(await ui.select({ message: "Main menu", options: [...groups.map(g => ({ value: g, label: g[0].toUpperCase()+g.slice(1) })), { value: "quit", label: "Quit" }] })); }
-    catch (error) { if (error instanceof Cancelled) break; throw error; }
-    if (group === "quit") break;
-    const choices = commands.filter(c => c.name === group || c.name.startsWith(group + " "));
     try {
-      const name = choices.length === 1 ? choices[0].name : take(await ui.autocomplete({ message: group, options: [ { value: "", label: "Back" }, ...choices.map(c => ({ value: c.name, label: c.description })) ] }));
-      if (name) await interactiveCommand(choices.find(c => c.name === name)!);
-    } catch (error) {
+      const selection = readContext();
+      const subtitle = selection.active ? `Active athlete: ${athleteLabel(selection.active)}` : selection.staleId ? `Saved athlete ${plainText(selection.staleId)} no longer exists` : "No active athlete saved";
+      group = take(await ui.select({ message: `Main menu · ${subtitle}`, options: [
+        ...domains.map(item => ({ value: item.name, label: item.label === "db" ? "Database" : item.label.charAt(0).toUpperCase() + item.label.slice(1), hint: item.description })),
+        { value: "quit", label: "Quit" },
+      ] }));
+    } catch (error) { if (error instanceof Cancelled) break; throw error; }
+    if (group === "quit") break;
+    try { await browse(group); }
+    catch (error) {
       if (error instanceof Cancelled) ui.log.info("Cancelled");
-      else ui.log.error(error instanceof Error ? error.message : "Request failed");
+      else ui.log.error(error instanceof Error ? plainText(error.message) : "Request failed");
     }
   }
   ui.outro("Done");
+}
+
+async function browse(name: string): Promise<void> {
+  const command = commands.find(item => item.name === name);
+  if (command) { await interactiveCommand(command); return; }
+  const options = children(name);
+  const chosen = take(await ui.autocomplete({ message: `Choose a command · ${name}`, options: [
+    { value: "", label: "Back" },
+    ...options.map(item => ({ value: item.name, label: item.description, hint: item.label })),
+  ] }));
+  if (chosen) await browse(chosen);
 }
 
 export async function main(argv: string[]) {
@@ -162,15 +201,20 @@ export async function main(argv: string[]) {
       await interactive(); return;
     }
     const request = parse(argv);
-    if ("help" in request) { showHelp(request.help); return; }
-    const result = await dispatch(request.command, request.values, tty() && !json ? prompt : undefined);
-    console.log(json ? render(result) : display(result));
+    if (request.kind === "help") { console.log(help(request.name, request.command)); return; }
+    if (request.command.argument && request.values[request.command.argument.name] === undefined) {
+      if (!tty() || json) throw new Error("Supply an athlete ID when running without interactive prompts: footon athlete use ID");
+      request.values[request.command.argument.name] = await chooseAthlete();
+    }
+    let selected: AthleteContext | undefined;
+    const result = await dispatch(request.command, request.values, tty() && !json ? prompt : undefined, context => { selected = context; });
+    console.log(json ? render(result) : resultView(request.command, result, selected));
     if (failure(result)) process.exitCode = 1;
   } catch (error) {
     if (error instanceof Cancelled) { if (!json) ui.cancel("Cancelled"); return; }
     const message = error instanceof Error ? error.message : "Request failed";
     if (json) console.log(render({ success: false, error: message }));
-    console.error(`footon: ${message}`);
+    console.error(`footon: ${plainText(message)}`);
     process.exitCode = 1;
   }
 }

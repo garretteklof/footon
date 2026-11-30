@@ -6,11 +6,19 @@ import { VITALS_METRICS, deleteManualObservation, getLatestObservation, getObser
 import { FileTokenStore } from "@footon/garmin";
 import { SYNC_DATASETS, bindGarminAccount, getGarminBinding, requireGarminAccount, runGarminIncrementalSync, runGarminSync } from "@footon/sync";
 import { authenticateGarmin, loadGarmin } from "./garmin";
+import { activeAthlete, resolveCliAthlete, saveAthleteId, savedAthleteId, type AthleteContext } from "./athlete-context";
 
 export type Flags = Record<string, string | boolean | undefined>;
 export type Prompt = (label: string, secret?: boolean) => Promise<string>;
 export type Field = { name: string; description: string; required?: boolean; choices?: readonly string[]; boolean?: boolean; clearable?: boolean };
-export type Command = { name: string; description: string; fields: Field[]; run: (values: Flags, prompt?: Prompt) => unknown; athlete?: boolean };
+export type Command = {
+  name: string;
+  description: string;
+  fields: Field[];
+  run: (values: Flags, prompt?: Prompt, context?: (selected: AthleteContext) => void) => unknown;
+  athlete?: "required" | "diagnostic";
+  argument?: { name: string; description: string };
+};
 const field = (name: string, description: string, required = false, choices?: readonly string[]): Field => ({ name, description, required, choices });
 const confirm: Field = { name: "yes", description: "Confirm this irreversible change", boolean: true };
 const dates = [field("from", "Start date (YYYY-MM-DD)", true), field("to", "End date (YYYY-MM-DD)", true)];
@@ -57,7 +65,11 @@ async function withDb<T>(write: boolean, work: (db: FootonDb) => T | Promise<T>)
 }
 function cmd(name: string, description: string, fields: Field[], run: Command["run"]): Command { return { name, description, fields, run }; }
 function scoped(name: string, description: string, fields: Field[], write: boolean | ((flags: Flags) => boolean), run: (db: FootonDb, user: Athlete, flags: Flags, prompt?: Prompt) => unknown): Command {
-  return { ...cmd(name, description, fields, (flags, prompt) => withDb(typeof write === "function" ? write(flags) : write, db => run(db, selectAthlete(db, value(flags,"athlete")), flags, prompt))), athlete: true };
+  return { ...cmd(name, description, fields, (flags, prompt, context) => withDb(typeof write === "function" ? write(flags) : write, db => {
+    const selected = resolveCliAthlete(db, value(flags, "athlete"))!;
+    context?.(selected);
+    return run(db, selected.athlete, flags, prompt);
+  })), athlete: "required" };
 }
 function foods(optional = false) {
   const key = loadSettings().fdcApiKey;
@@ -70,20 +82,22 @@ async function credential(env: string, label: string, prompt?: Prompt, secret = 
   if (prompt) return prompt(label, secret);
   throw new Error(`Provide ${env} in the environment or use the interactive prompt`);
 }
-function localDoctor(flags: Flags) {
+function localDoctor(flags: Flags, _prompt?: Prompt, context?: (selected: AthleteContext) => void) {
   const database = databaseHealth();
   const settings = loadSettings();
   const fdc = settings.fdcApiKey ? "configured_not_checked" : "not_configured";
   if (!database.ok) return { ok: false, database, integrations: { fdc } };
   return withDb(false, async db => {
     const athletes = listAthletes(db);
-    const selected = value(flags,"athlete") ? selectAthlete(db, value(flags,"athlete")) : athletes.length === 1 ? athletes[0] : undefined;
+    const live = value(flags, "live");
+    const resolution = live === "fdc" ? undefined : resolveCliAthlete(db, value(flags, "athlete"), live === "garmin" || live === "final-surge");
+    if (resolution) context?.(resolution);
+    const selected = resolution?.athlete;
     const garmin = selected ? (getGarminBinding(db, selected.id) ? "bound_not_checked" : "not_bound") : "select_athlete";
     const finalSurge = selected ? (finalSurgeCredentials(settings, selected.id) ? "configured_not_checked" : "not_configured") : "select_athlete";
     const ledger = selected ? getSyncFreshness(db, selected.id, "garmin", "activities", { startDate: Temporal.PlainDate.from(today(selected)).subtract({ days: 6 }).toString(), endDate: today(selected) }) : null;
     const tokenPath = selected && garminTokenPath(selected.id);
     const tokenPresent = !!tokenPath && existsSync(tokenPath);
-    const live = value(flags,"live");
     if (live === "fdc") await foods()!.searchFoods("oats", 1);
     if (live === "garmin") {
       if (!selected || !tokenPath) throw new Error("Choose an athlete for Garmin diagnostics");
@@ -127,7 +141,7 @@ export const commands: Command[] = [
   cmd("init", "Create or migrate the Footon database", [], () => { migrateStorage(); return { path: resolveDatabasePath(), status: "ready" }; }),
   cmd("db status", "Inspect SQLite and migration state", [], databaseHealth),
   cmd("db migrate", "Apply pending database migrations", [], () => { migrateStorage(); return databaseHealth(); }),
-  cmd("doctor", "Inspect local readiness without contacting providers unless requested", [field("live","Verify a provider over the network",false,["fdc","garmin","final-surge"])], localDoctor),
+  { ...cmd("doctor", "Check local readiness and optional integrations", [field("live","Verify a provider over the network",false,["fdc","garmin","final-surge"])], localDoctor), athlete: "diagnostic" },
   cmd("athlete add", "Create an athlete", [opts.id,{...opts.name,required:true},{...opts.tz,required:true}], f => withDb(true, db => {
     const id = need(f, "id");
     if (existsSync(garminTokenPath(id)) || finalSurgeCredentials(loadSettings(), id)) {
@@ -136,6 +150,16 @@ export const commands: Command[] = [
     return addAthlete(db, { id, name: need(f,"name"), timezone: need(f,"timezone") });
   })),
   cmd("athlete list", "List athletes", [], () => withDb(false,listAthletes)),
+  {
+    ...cmd("athlete use", "Save the active athlete for this CLI", [], f => withDb(false, db => {
+      const active = selectAthlete(db, need(f, "id"));
+      saveAthleteId(active.id);
+      return { active };
+    })),
+    argument: { name: "id", description: "Athlete ID; omit to open the terminal picker" },
+  },
+  cmd("athlete current", "Show the saved active athlete", [], () => savedAthleteId() ? withDb(false, activeAthlete) : { active: null }),
+  cmd("athlete clear", "Clear only the saved active athlete", [], () => { saveAthleteId(); return { active: null }; }),
   scoped("athlete show", "Show the selected athlete", [], false, (_db,u) => u),
   scoped("athlete edit", "Update an athlete name or timezone", [opts.name,opts.tz], true, (db,u,f) => {
     const name=value(f,"name"), timezone=value(f,"timezone"); if (name===undefined && timezone===undefined) throw new Error("Provide --name or --timezone");
@@ -147,6 +171,9 @@ export const commands: Command[] = [
     const tokens = new FileTokenStore(garminTokenPath(u.id));
     if (!removeAthlete(db, u.id)) return { removed: false };
     const cleanupFailed: string[] = [];
+    if (value(f, "athlete") === undefined) {
+      try { if (savedAthleteId() === u.id) saveAthleteId(); } catch { cleanupFailed.push("active athlete preference"); }
+    }
     if (finalSurgeCredentials(settings, u.id)) {
       delete settings.finalSurge[u.id];
       try { saveSettings(settings); } catch { cleanupFailed.push("Final Surge credentials"); }

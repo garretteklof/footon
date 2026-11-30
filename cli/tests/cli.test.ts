@@ -111,3 +111,77 @@ test("a failed athlete deletion preserves both providers' credentials", () => {
   expect(readFileSync(settings, "utf8")).not.toContain("fixture-password");
   success(call(...add));
 });
+
+
+test("help lists immediate children and only applicable command flags", () => {
+  const { call } = fixture({ COLUMNS: "48", NO_COLOR: "" });
+  const root = call("--help");
+  expect(root.code).toBe(0);
+  for (const term of ["Usage", "Commands", "athlete", "training", "Examples"]) expect(root.stdout).toContain(term);
+  expect(root.stdout).not.toContain("garmin backfill");
+  expect(root.stdout).not.toContain("\x1b");
+  expect(Math.max(...root.stdout.split("\n").map(line => Bun.stringWidth(line)))).toBeLessThanOrEqual(48);
+  expect(call("profile", "--help").stdout).toContain("goal");
+  expect(call("profile", "--help").stdout).not.toContain("--description");
+  expect(call("profile", "goal", "--help").stdout).toContain("remove");
+  const leaf = call("profile", "goal", "add", "--help").stdout;
+  expect(leaf).toContain("--description");
+  expect(leaf).toContain("--athlete ID");
+  expect(leaf).toContain("Examples");
+  expect(call("food", "search", "--help").stdout).not.toContain("--athlete");
+  expect(call("athlete", "use", "--help").stdout).toContain("[ID]");
+  expect(call("doctor", "--live", "fdc", "--athlete", "alex").code).toBe(1);
+  expect(call("food", "search", "--athlete", "alex", "--help").code).toBe(1);
+  expect(call("init", "--athlete", "alex").code).toBe(1);
+  expect(call("athlete", "use", "--athlete", "alex").code).toBe(1);
+  for (const scope of [[], ["profile"], ["athlete", "show"]]) {
+    const invalid = call("--json", ...scope, "--help");
+    expect(invalid.code).toBe(1);
+    expect(JSON.parse(invalid.stdout)).toEqual({ success: false, error: "--json is for command results; omit it for help" });
+  }
+});
+
+test("CLI athlete preference persists, overrides do not write it, and clearing leaves records and settings", () => {
+  const { call, home } = fixture({ FOOTON_FDC_API_KEY: "fixture-key" });
+  success(call("init", "--json"));
+  for (const id of ["alex", "sam"]) success(call("athlete", "add", "--id", id, "--name", id === "alex" ? "Alex Runner" : "Sam Runner", "--timezone", "UTC", "--json"));
+  expect(call("athlete", "use", "--json").code).toBe(1);
+  expect(success(call("athlete", "use", "alex", "--json"))).toMatchObject({ active: { id: "alex" } });
+  expect(success(call("athlete", "show", "--json"))).toMatchObject({ id: "alex" });
+  expect(call("profile", "show").stdout).toContain("Active athlete: Alex Runner (alex)");
+  expect(success(call("athlete", "show", "--athlete", "sam", "--json"))).toMatchObject({ id: "sam" });
+  expect(call("profile", "show", "--athlete", "sam").stdout).toContain("Athlete override: Sam Runner (sam)");
+  expect(success(call("athlete", "current", "--json"))).toMatchObject({ active: { id: "alex" } });
+  expect(call("athlete", "use", "missing", "--json").code).toBe(1);
+  success(call("provider", "fdc", "set", "--json"));
+  const before = readFileSync(join(home, "settings.json"), "utf8");
+  expect(success(call("athlete", "clear", "--json"))).toMatchObject({ active: null });
+  expect(success(call("athlete", "list", "--json"))).toHaveLength(2);
+  expect(call("athlete", "show", "--json").stderr).toContain("athlete use");
+  expect(readFileSync(join(home, "settings.json"), "utf8")).toBe(before);
+  success(call("athlete", "use", "alex", "--json"));
+  const db = new Database(join(home, "foot.sqlite"));
+  try { db.exec("DELETE FROM users WHERE id='alex'"); } finally { db.close(); }
+  expect(success(call("athlete", "current", "--json"))).toEqual({ active: null, staleId: "alex" });
+  expect(success(call("athlete", "show", "--json"))).toMatchObject({ id: "sam" });
+  expect(call("profile", "show").stdout).toContain("Saved athlete alex no longer exists");
+  success(call("athlete", "use", "sam", "--json"));
+  success(call("athlete", "remove", "--yes", "--json"));
+  expect(success(call("athlete", "current", "--json"))).toEqual({ active: null });
+});
+
+
+test("an alternate database does not inherit the active athlete for the same FOOTON_HOME", () => {
+  const env: Record<string, string> = {};
+  const { call, home } = fixture(env);
+  const add = (id: string) => success(call("athlete", "add", "--id", id, "--name", id, "--timezone", "UTC", "--json"));
+  success(call("init", "--json")); add("alex");
+  success(call("athlete", "use", "alex", "--json"));
+  env.FOOTON_DB_PATH = join(home, "alternate.sqlite");
+  success(call("init", "--json")); add("alex"); add("sam");
+  expect(success(call("athlete", "current", "--json"))).toEqual({ active: null });
+  success(call("athlete", "use", "sam", "--json"));
+  expect(success(call("athlete", "show", "--json"))).toMatchObject({ id: "sam" });
+  delete env.FOOTON_DB_PATH;
+  expect(success(call("athlete", "show", "--json"))).toMatchObject({ id: "alex" });
+});
