@@ -275,6 +275,8 @@ function unitFor(metric: VitalsMetric): VitalsUnit {
     case "resting_heart_rate": return "bpm";
     case "hrv_rmssd": return "ms";
     case "sleep_duration": return "minutes";
+    case "vo2max": return "ml/kg/min";
+    case "training_readiness": return "score_0_100";
     case "fatigue":
     case "soreness":
     case "recovery": return "score_0_10";

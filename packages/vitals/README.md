@@ -12,6 +12,8 @@ The package uses `@footon/storage` for the shared SQLite connection. It does not
 | `resting_heart_rate` | `bpm` | Greater than 0 and no more than 250 |
 | `hrv_rmssd` | `ms` | Greater than 0 and no more than 500 |
 | `sleep_duration` | `minutes` | 0 to 1440 |
+| `vo2max` | `ml/kg/min` | 10 to 100 |
+| `training_readiness` | `score_0_100` | 0 to 100 |
 | `fatigue` | `score_0_10` | 0 to 10 |
 | `soreness` | `score_0_10` | 0 to 10 |
 | `recovery` | `score_0_10` | 0 to 10 |

@@ -32,6 +32,8 @@ Provider refresh occurs only when a caller invokes the package API. This package
 
 `summarizeTrainingRange` totals any valid date range without returning individual records: activity and active-day counts, distance, moving and elapsed time, elevation, per-type counts, average pace, and heart rate. `summarizeTrainingWeek` reports the same kind of totals for runs in one week.
 
+`saveActivityDetail` stores one activity's Garmin-provided laps, heart-rate and power zone times, and weather as a single validated detail row; the package does not recompute those numbers. `getActivityDetail` returns it for one owned activity, and `getActivitiesAwaitingDetail` / `countActivitiesAwaitingDetail` expose the newest-first queue the importer uses to resume enrichment.
+
 Completed activities remain separate from scheduled workouts and profile goals. This package does not derive readiness or other training-load statistics.
 
 The profile and activity schemas live in `src/db/athlete-schema.ts`. The package uses the shared `@footon/storage` connection. It does not call Garmin or Final Surge while it records or reads this data.

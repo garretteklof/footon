@@ -4,7 +4,7 @@ import {
   type CompletedActivity,
   type CompletedActivityInput,
 } from "@footon/blocks";
-import { GarminRateLimitError, type Garmin } from "@footon/garmin";
+import type { Garmin } from "@footon/garmin";
 import { getSyncWindows, getUncoveredSyncRanges, syncAttempts, syncState, type FootonDb, type SyncOutcome } from "@footon/storage";
 import {
   getObservations,
@@ -14,6 +14,8 @@ import {
 } from "@footon/vitals";
 import type { Athlete } from "@footon/storage";
 import { requireGarminAccount } from "./account";
+import { addDays, localDateAt, validDate } from "./dates";
+import { retryRateLimited, sleepMs, type Wait } from "./retry";
 import {
   normalizeActivity,
   normalizeHrvRange,
@@ -96,17 +98,6 @@ export type HistoryRequest = Omit<SyncRequest, "garmin" | "range" | "datasets"> 
 };
 
 const emptyCounts = (): SyncCounts => ({ imported: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0 });
-const addDays = (date: string, days: number) => {
-  const value = new Date(`${date}T00:00:00.000Z`);
-  value.setUTCDate(value.getUTCDate() + days);
-  return value.toISOString().slice(0, 10);
-};
-
-function validDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
 
 function validateRange(range: { startDate: string; endDate: string }) {
   if (!validDate(range.startDate) || !validDate(range.endDate)) throw new Error("Sync dates must use valid YYYY-MM-DD format");
@@ -114,17 +105,6 @@ function validateRange(range: { startDate: string; endDate: string }) {
   return range;
 }
 
-function localDateAt(date: Date, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(date);
-  const get = (type: string) => parts.find(part => part.type === type)?.value;
-  const year = get("year");
-  const month = get("month");
-  const day = get("day");
-  if (!year || !month || !day) throw new Error("Could not derive the local date");
-  return `${year}-${month}-${day}`;
-}
 
 function genericRequestError(error: unknown): string {
   if (error instanceof Error && error.name.startsWith("Garmin")) return "Garmin request failed; endpoint details were omitted";
@@ -344,8 +324,7 @@ export async function runGarminIncrementalSync(options: Omit<SyncRequest, "range
 
 const DEFAULT_HISTORY_DAYS = 3650;
 const DEFAULT_CHUNK_DAYS = 90;
-const RATE_LIMIT_RETRIES = 3;
-const RATE_LIMIT_WAIT_CAP_SECONDS = 60;
+
 const DATASET_LABELS: Record<SyncDataset, string> = {
   activities: "activities",
   resting_heart_rate: "resting heart rate",
@@ -354,7 +333,6 @@ const DATASET_LABELS: Record<SyncDataset, string> = {
   body_weight: "body weight",
 };
 
-const sleepMs = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /**
  * Garmin exposes no account creation date. The earliest recorded activity is the
@@ -406,19 +384,9 @@ export function chunkDateRange(range: { startDate: string; endDate: string }, ma
 function withRateLimits(
   garmin: GarminHistoryClient,
   onProgress?: (message: string) => void,
-  wait: (ms: number) => Promise<void> = sleepMs,
+  wait: Wait = sleepMs,
 ): GarminHistoryClient {
-  const call = async <T>(work: () => Promise<T>): Promise<T> => {
-    for (let attempt = 0; ; attempt++) {
-      try { return await work(); }
-      catch (error) {
-        if (!(error instanceof GarminRateLimitError) || attempt >= RATE_LIMIT_RETRIES) throw error;
-        const seconds = Math.min(error.retryAfter ?? 2 ** (attempt + 1), RATE_LIMIT_WAIT_CAP_SECONDS);
-        onProgress?.(`Garmin rate limit; waiting ${seconds}s`);
-        await wait(seconds * 1000);
-      }
-    }
-  };
+  const call = <T>(work: () => Promise<T>) => retryRateLimited(work, onProgress, wait);
   let profile: Promise<{ profileId: number }> | undefined;
   return {
     profile: {

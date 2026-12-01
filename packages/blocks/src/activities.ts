@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
 import type { FootonDb } from "@footon/storage";
 import * as z from "zod/v4";
 import { completedActivities } from "./db/athlete-schema";
@@ -83,6 +83,18 @@ function fromRow(row: typeof completedActivities.$inferSelect): CompletedActivit
     sourceKey: row.sourceKey,
     note: row.note,
   };
+}
+
+export function completedActivityFromRow(row: typeof completedActivities.$inferSelect): CompletedActivity {
+  return fromRow(row);
+}
+
+export function getCompletedActivity(db: FootonDb, userId: string, activityId: string): CompletedActivity | undefined {
+  const row = db.select().from(completedActivities).where(and(
+    eq(completedActivities.id, activityId),
+    eq(completedActivities.userId, userId),
+  )).get();
+  return row ? fromRow(row) : undefined;
 }
 
 export function recordCompletedActivity(
@@ -211,6 +223,15 @@ export function getCompletedActivities(db: FootonDb, userId: string, range: Comp
   const query = db.select().from(completedActivities).where(and(...conditions))
     .orderBy(asc(completedActivities.startedAt), asc(completedActivities.activityType), asc(completedActivities.id));
   return (limit === undefined ? query : query.limit(limit)).all().map(fromRow);
+}
+
+export function getLatestCompletedActivity(db: FootonDb, userId: string): CompletedActivity | undefined {
+  const row = db.select().from(completedActivities)
+    .where(eq(completedActivities.userId, userId))
+    .orderBy(desc(completedActivities.startedAt))
+    .limit(1)
+    .get();
+  return row ? fromRow(row) : undefined;
 }
 
 export function summarizeTrainingWeek(db: FootonDb, userId: string, timezone: string, weekOf = localDateAt(Date.now(), timezone)) {

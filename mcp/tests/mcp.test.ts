@@ -71,7 +71,7 @@ test("full MCP resolves only trusted senders and enforces per-user nutrition own
   try {
     const tools = (await h.rpc("tools/list", {})).tools.map((tool: any) => tool.name);
     expect((await import("node:fs")).statSync(h.configPath).mode & 0o777).toBe(0o600);
-    expect(tools.sort()).toEqual(["search_foods", "get_food_nutrients", "log_food", "update_entry", "delete_entry", "daily_nutrition_summary", "getWeeklyTrainingPlan", "getUpcomingWorkouts", "getWorkoutForDate", "refreshTrainingPlan", "record_observation", "get_observations", "get_vitals_summary", "get_athlete_profile", "get_completed_activities", "get_weekly_training_summary"].sort());
+    expect(tools.sort()).toEqual(["search_foods", "get_food_nutrients", "log_food", "update_entry", "delete_entry", "daily_nutrition_summary", "getWeeklyTrainingPlan", "getUpcomingWorkouts", "getWorkoutForDate", "refreshTrainingPlan", "record_observation", "get_observations", "get_vitals_summary", "get_athlete_profile", "get_completed_activities", "get_weekly_training_summary", "get_activity_detail", "get_training_metrics"].sort());
     const storage = openStorage(h.databasePath), entryId = crypto.randomUUID();
     storage.sqlite.query("INSERT INTO food_logs VALUES (?,?,?,?,?,?,?)").run(entryId, "alex", 9, "Apple", 100, "2026-10-20T15:00:00.000Z", JSON.stringify({ caloriesKcal: 100, proteinG: 5, carbohydratesG: 20, fatG: 1, fiberG: 3, sodiumMg: 0 }));
     storage.close();
@@ -180,3 +180,34 @@ test("one athlete works without provider settings; missing configuration cannot 
     finally { storage.close(); }
   } finally { await h.close(); }
 }, 10000);
+
+test("activity detail and training metrics stay bounded and sender-scoped", async () => {
+  const h = await host();
+  const value = (result: any) => JSON.parse(result.content[0].text);
+  try {
+    const storage = openStorage(h.databasePath);
+    const senders = new Map((storage.sqlite.query("SELECT user_id, external_id FROM identities").all() as { user_id: string; external_id: string }[])
+      .map(row => [row.user_id, row.external_id]));
+    const id = crypto.randomUUID();
+    storage.sqlite.query("INSERT INTO completed_activities (id,user_id,activity_type,started_at,local_date,timezone,duration_seconds,moving_duration_seconds,distance_meters,elevation_gain_meters,average_heart_rate_bpm,max_heart_rate_bpm,name,source,source_key,note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(id, "alex", "run", "2026-11-29T15:00:00.000Z", "2026-11-29", "America/Chicago", 3600, 3500, 10000, null, 140, 170, "Long run", "garmin", "garmin:activity:1", null);
+    storage.sqlite.query("INSERT INTO activity_details (activity_id,laps_json,zones_json,weather_json,enriched_at) VALUES (?,?,?,?,?)")
+      .run(id, JSON.stringify([{ index: 1, distanceMeters: 1000, durationSeconds: 300 }]), JSON.stringify({ heartRate: [{ zone: 1, seconds: 600 }], power: [] }), null, "2026-11-29T16:00:00.000Z");
+    storage.sqlite.query("INSERT INTO vitals_observations (id,user_id,metric,value_num,unit,observed_at,local_date,timezone,source,source_key,note) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run(crypto.randomUUID(), "alex", "vo2max", 65.6, "ml/kg/min", "2026-11-29T18:00:00.000Z", "2026-11-29", "America/Chicago", "garmin", "garmin:vo2max:2026-11-29", null);
+    storage.close();
+
+    const alex = senders.get("alex");
+    const detail = value(await h.call("get_activity_detail", {}, alex));
+    expect(detail.activity).toMatchObject({ name: "Long run", distanceMeters: 10000 });
+    expect(detail.detail.laps).toHaveLength(1);
+    expect(detail.detail.lapsTruncated).toBe(false);
+    expect(detail.detail.zones.heartRate).toEqual([{ zone: 1, seconds: 600 }]);
+
+    const metrics = value(await h.call("get_training_metrics", {}, alex));
+    expect(metrics.vo2max).toMatchObject({ metric: "vo2max", value: 65.6, unit: "ml/kg/min" });
+    expect(metrics.training_readiness).toBeNull();
+
+    expect(value(await h.call("get_activity_detail", {}, senders.get("sam")))).toBeNull();
+  } finally { await h.close(); }
+});

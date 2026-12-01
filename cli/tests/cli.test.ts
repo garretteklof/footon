@@ -188,6 +188,52 @@ test("historical training queries span any range with readable tables, details, 
   expect(success(call("vitals", "list", "--from", "2019-01-01", "--to", "2026-12-31", "--json"))).toHaveLength(1);
 });
 
+test("training detail renders stored Garmin laps, zones, and weather", () => {
+  const { call, home } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  success(call("training", "add", "--type", "run", "--at", "2026-11-20T07:00:00Z", "--duration", "1800", "--moving", "1750", "--distance", "5000", "--name", "Lap run", "--json"));
+  const db = new Database(join(home, "foot.sqlite"));
+  try {
+    const id = (db.query("SELECT id FROM completed_activities LIMIT 1").get() as { id: string }).id;
+    db.query("INSERT INTO activity_details (activity_id, laps_json, zones_json, weather_json, enriched_at) VALUES (?, ?, ?, ?, ?)").run(
+      id,
+      JSON.stringify([{ index: 1, distanceMeters: 5000, durationSeconds: 1750, movingDurationSeconds: 1750, averageHeartRateBpm: 150, maxHeartRateBpm: 170, elevationGainMeters: 30 }]),
+      JSON.stringify({ heartRate: [{ zone: 1, seconds: 600 }], power: [] }),
+      JSON.stringify({ temperatureC: 7.2, humidityPercent: 93, windSpeedKph: 21, windDirection: "n", condition: "Cloudy" }),
+      "2026-11-20T12:00:00.000Z",
+    );
+  } finally { db.close(); }
+
+  const detail = success(call("training", "detail", "--json")) as { activity: Record<string, unknown>; detail: Record<string, unknown> };
+  expect(detail.activity).toMatchObject({ name: "Lap run", distanceMeters: 5000 });
+  expect(detail.detail).toMatchObject({ laps: [{ index: 1, averageHeartRateBpm: 150 }], weather: { temperatureC: 7.2 } });
+
+  const text = call("training", "detail").stdout;
+  expect(text).toContain("Laps");
+  expect(text).toContain("5.00 km");
+  expect(text).toContain("5:50 /km");
+  expect(text).toContain("HR zones: Z1 10:00");
+  expect(text).toContain("7°C");
+  expect(text).toContain("Cloudy");
+  expect(call("training", "detail", "--units", "imperial").stdout).toContain("3.11 mi");
+
+  const catalog = new Database(join(home, "foot.sqlite"));
+  try { catalog.query("DELETE FROM activity_details").run(); } finally { catalog.close(); }
+  expect(call("training", "detail").stdout).toContain("No Garmin detail stored");
+});
+
+test("garmin enrichment and metrics validate flags before provider access", () => {
+  const { call } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  const partial = call("garmin", "enrich", "--from", "2026-01-01", "--json");
+  expect(partial.code).toBe(1);
+  expect(partial.stderr).toContain("Provide both --from and --to");
+  expect(call("garmin", "enrich", "--json").stderr).toContain("No saved Garmin token");
+  expect(call("garmin", "metrics", "--json").stderr).toContain("No saved Garmin token");
+});
+
 test("a failed athlete deletion preserves both providers' credentials", () => {
   const { home, call } = fixture({ FOOTON_FINAL_SURGE_EMAIL: "fixture@example.test", FOOTON_FINAL_SURGE_PASSWORD: "fixture-password" });
   success(call("init", "--json"));

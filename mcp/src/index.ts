@@ -4,8 +4,8 @@ import * as z from "zod/v4";
 import { resolveTrustedSender } from "./identity";
 import { getSyncFreshness, openStorage, loadSettings, finalSurgeCredentials, type Athlete } from "@footon/storage";
 import { FoodDataCentralClient, dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
-import { ACTIVITY_TYPES, getAthleteProfile, getCompletedActivities, summarizeTrainingWeek, trainingPlan } from "@footon/blocks";
-import { getObservations, observationInputSchema, recordObservation, summarizeVitals, VITALS_METRICS } from "@footon/vitals";
+import { ACTIVITY_TYPES, getActivityDetail, getAthleteProfile, getCompletedActivities, getCompletedActivity, getLatestCompletedActivity, summarizeTrainingWeek, trainingPlan } from "@footon/blocks";
+import { getLatestObservation, getObservations, observationInputSchema, recordObservation, summarizeVitals, VITALS_METRICS } from "@footon/vitals";
 
 const storage = openStorage();
 const db = storage.db;
@@ -97,6 +97,37 @@ server.registerTool("get_weekly_training_summary", {
   return { ...week, garminSync: { activities: getSyncFreshness(db, user.id, "garmin", "activities", week) } };
 }));
 
+server.registerTool("get_activity_detail", {
+  description: "Read the trusted sender's activity with Garmin laps, heart-rate and power zone times, and weather. Uses the latest activity when activityId is omitted. Laps are capped at 200; detail is null until enrichment runs.",
+  inputSchema: z.object({ activityId: z.string().uuid().optional() }).strict(),
+}, ({ activityId }, ctx) => forSender(ctx, user => {
+  const activity = activityId === undefined ? getLatestCompletedActivity(db, user.id) : getCompletedActivity(db, user.id, activityId);
+  if (!activity) return null;
+  const detail = getActivityDetail(db, user.id, activity.id);
+  return {
+    activity: withoutUserId(activity),
+    detail: detail === undefined ? null : {
+      ...detail,
+      laps: detail.laps.slice(0, 200),
+      lapsTruncated: detail.laps.length > 200,
+    },
+  };
+}));
+
+server.registerTool("get_training_metrics", {
+  description: "Latest imported Garmin VO2 max and training-readiness scores for the trusted sender, with observation dates. Returns null for a metric that has not been imported.",
+  inputSchema: z.object({}).strict(),
+}, (_args, ctx) => forSender(ctx, user => {
+  const latest = (metric: "vo2max" | "training_readiness") => {
+    const observation = getLatestObservation(db, user.id, metric);
+    return observation === undefined ? null : {
+      metric: observation.metric, value: observation.value, unit: observation.unit,
+      localDate: observation.localDate, observedAt: observation.observedAt, source: observation.source,
+    };
+  };
+  return { vo2max: latest("vo2max"), training_readiness: latest("training_readiness") };
+}));
+
 server.registerTool("search_foods", {
   description: "Search USDA FoodData Central by food name or phrase.",
   inputSchema: z.object({
@@ -151,7 +182,7 @@ function withoutUserId<T extends { userId: string }>(value: T): Omit<T, "userId"
 const manualObservationInputSchema = z.object({
   metric: z.enum(VITALS_METRICS),
   value: z.number().finite(),
-  unit: z.enum(["kg", "bpm", "ms", "minutes", "score_0_10"]),
+  unit: z.enum(["kg", "bpm", "ms", "minutes", "score_0_10", "score_0_100", "ml/kg/min"]),
   observedAt: z.string().datetime({ offset: true }).optional(),
   note: z.string().trim().max(1000).optional(),
 }).strict().superRefine((input, context) => {

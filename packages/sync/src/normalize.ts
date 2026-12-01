@@ -302,3 +302,45 @@ export function normalizeWeightRange(raw: unknown, timeZone: string): Normalized
     }, row.reference);
   });
 }
+
+/** Garmin's daily VO2 max series: `[{ generic: { calendarDate, vo2MaxPreciseValue } }]`. */
+export function normalizeVo2MaxRange(raw: unknown, timeZone: string): Normalized<ObservationInput>[] {
+  const entries = Array.isArray(raw) ? raw : raw === null || raw === undefined ? [] : [raw];
+  return entries.map(entry => {
+    const generic = object(object(entry)?.generic);
+    const date = generic?.calendarDate;
+    const reference = validDate(date) ? `vo2max:${date}` : "vo2max:unknown-date";
+    if (!generic || !validDate(date)) return failed(reference, "VO2 max date is missing or invalid");
+    const precise = optionalNumber(generic.vo2MaxPreciseValue);
+    const whole = optionalNumber(generic.vo2MaxValue);
+    const value = precise ?? whole;
+    if (value === null) return failed(reference, "VO2 max is not numeric");
+    if (value === undefined) return skipped(reference, "Garmin returned no VO2 max value");
+    let observedAt: string;
+    try { observedAt = localNoonAt(date, timeZone); }
+    catch { return failed(reference, "VO2 max date or timezone is invalid"); }
+    return normalizedObservation({
+      metric: "vo2max", value: Math.round(value * 10) / 10, unit: "ml/kg/min", observedAt,
+      source: "garmin", sourceKey: `garmin:vo2max:${date}`,
+    }, reference);
+  });
+}
+
+/** Garmin's training-readiness list for one date; the score is already Garmin's summary. */
+export function normalizeTrainingReadiness(raw: unknown, date: string, timeZone: string): Normalized<ObservationInput> | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const entries = raw.map(object).filter((entry): entry is Record<string, unknown> => entry !== undefined);
+  if (!entries.length) return undefined;
+  const entry = entries.find(item => item.calendarDate === date) ?? entries[0];
+  const reference = `readiness:${date}`;
+  const score = optionalNumber(entry.score, true);
+  if (score === null) return failed(reference, "Training readiness score is not numeric");
+  if (score === undefined) return failed(reference, "Training readiness score is missing");
+  let observedAt: string;
+  try { observedAt = localNoonAt(date, timeZone); }
+  catch { return failed(reference, "Training readiness date or timezone is invalid"); }
+  return normalizedObservation({
+    metric: "training_readiness", value: score, unit: "score_0_100", observedAt,
+    source: "garmin", sourceKey: `garmin:readiness:${date}`,
+  }, reference);
+}

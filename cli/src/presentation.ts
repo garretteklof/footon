@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Athlete } from "@footon/storage";
+import type { ActivityDetail, CompletedActivity } from "@footon/blocks";
 import type { SyncReport } from "@footon/sync";
 import type { AthleteContext } from "./athlete-context";
 import { commands, type Command } from "./commands";
@@ -238,6 +239,116 @@ function summaryBody(result: unknown, columns: number, units: "metric" | "imperi
   ].map(line => block(line, columns)).join("\n");
 }
 
+const METERS_PER_FOOT = 0.3048;
+const KPH_TO_MPH = 0.621371;
+function elevation(meters: number | undefined, units: "metric" | "imperial") {
+  if (meters === undefined) return "–";
+  return units === "imperial" ? `${Math.round(meters / METERS_PER_FOOT)} ft` : `${Math.round(meters)} m`;
+}
+function temperature(celsius: number, units: "metric" | "imperial") {
+  return units === "imperial" ? `${Math.round(celsius * 9 / 5 + 32)}°F` : `${Math.round(celsius)}°C`;
+}
+function windSpeed(kph: number, units: "metric" | "imperial") {
+  return units === "imperial" ? `${Math.round(kph * KPH_TO_MPH)} mph` : `${Math.round(kph)} kph`;
+}
+
+type ActivityDetailResult = { activity: CompletedActivity; detail: ActivityDetail | null };
+
+function lapTable(laps: ActivityDetail["laps"], columns: number, units: "metric" | "imperial") {
+  if (!laps.length) return block("No laps stored", columns);
+  const header = ["#", "Distance", "Time", "Pace", "HR", "Elev"];
+  const cells = laps.map(lap => {
+    const moving = lap.movingDurationSeconds ?? lap.durationSeconds;
+    const lapPace = lap.distanceMeters > 0 && moving > 0 ? moving / (lap.distanceMeters / 1000) : null;
+    return [
+      String(lap.index),
+      distance(lap.distanceMeters, units),
+      duration(moving),
+      lapPace === null ? "–" : pace(lapPace, units),
+      lap.averageHeartRateBpm === undefined ? "–" : String(lap.averageHeartRateBpm),
+      elevation(lap.elevationGainMeters, units),
+    ];
+  });
+  const widths = header.map((cell, index) => Math.max(width(cell), ...cells.map(row => width(row[index]))));
+  const line = (values: string[]) => values.map((cell, index) => cell.padStart(widths[index])).join("  ");
+  return [line(header), widths.map(cell => "─".repeat(cell)).join("  "), ...cells.map(line)].join("\n");
+}
+
+function detailBody(result: unknown, columns: number, units: "metric" | "imperial") {
+  const { activity, detail } = result as ActivityDetailResult;
+  const moving = activity.movingDurationSeconds ?? activity.durationSeconds;
+  const activityPace = activity.distanceMeters && moving > 0 ? moving / (activity.distanceMeters / 1000) : null;
+  const heading = [activity.localDate, activity.name ?? titleCase(activity.activityType), activity.activityType].join(" · ");
+  const summary = [
+    activity.distanceMeters === null ? null : distance(activity.distanceMeters, units),
+    `moving ${duration(moving)}`,
+    activityPace === null ? null : pace(activityPace, units),
+    activity.averageHeartRateBpm === null ? null : `HR ${activity.averageHeartRateBpm}${activity.maxHeartRateBpm === null ? "" : ` (max ${activity.maxHeartRateBpm})`}`,
+  ].filter(Boolean).join(" · ");
+  const lines = [heading, summary];
+  if (!detail) {
+    lines.push("", "No Garmin detail stored for this activity. Run footon garmin enrich.");
+    return renderLines(lines, columns);
+  }
+  lines.push("", "Laps", lapTable(detail.laps, columns, units));
+  for (const [label, zones] of [["HR zones", detail.zones.heartRate], ["Power zones", detail.zones.power]] as const) {
+    if (zones.length) lines.push("", `${label}: ${zones.map(zone => `Z${zone.zone} ${duration(zone.seconds)}`).join(" · ")}`);
+  }
+  if (detail.weather) {
+    const weather = detail.weather;
+    lines.push("", "Weather", [
+      temperature(weather.temperatureC, units),
+      weather.apparentTemperatureC === undefined ? null : `feels ${temperature(weather.apparentTemperatureC, units)}`,
+      weather.humidityPercent === undefined ? null : `${weather.humidityPercent}% humidity`,
+      weather.windSpeedKph === undefined ? null : [weather.windDirection, windSpeed(weather.windSpeedKph, units)].filter(Boolean).join(" "),
+      weather.condition ?? null,
+    ].filter(Boolean).join(" · "));
+    if (weather.station) lines.push(block(weather.station, columns));
+  }
+  return renderLines(lines, columns);
+}
+
+/** Wraps prose lines but leaves pre-aligned tables intact. */
+function renderLines(lines: string[], columns: number) {
+  return lines.map(line => line.includes("\n") ? line : block(line, columns)).join("\n");
+}
+
+type EnrichmentResult = { requested: number; enriched: number; failed: number; remaining: number; issues: unknown[] };
+function enrichBody(result: unknown, columns: number) {
+  const report = result as EnrichmentResult;
+  return [
+    `${count(report.enriched)} of ${count(report.requested)} ${report.requested === 1 ? "activity" : "activities"} enriched${report.failed ? `, ${count(report.failed)} failed` : ""}`,
+    `${count(report.remaining)} activities still need detail. Rerun footon garmin enrich to continue.`,
+    ...(report.issues.length ? [`${count(report.issues.length)} issues; use --json for details.`] : []),
+  ].map(line => block(line, columns)).join("\n");
+}
+
+type MetricsResult = {
+  range: { startDate: string; endDate: string };
+  vo2max: { imported: number; updated: number; unchanged: number; skipped: number; failed: number };
+  training_readiness: { imported: number; updated: number; unchanged: number; skipped: number; failed: number; queriedDays: number };
+  racePredictions: { time5K?: number; time10K?: number; timeHalfMarathon?: number; timeMarathon?: number } | null;
+  issues: unknown[];
+};
+function metricsBody(result: unknown, columns: number) {
+  const report = result as MetricsResult;
+  const recorded = (counts: MetricsResult["vo2max"]) => {
+    const stored = counts.imported + counts.updated + counts.unchanged;
+    return `${count(stored)} recorded${counts.failed ? `, ${count(counts.failed)} failed` : ""}`;
+  };
+  const predictions = report.racePredictions && [
+    ["5K", report.racePredictions.time5K], ["10K", report.racePredictions.time10K],
+    ["Half", report.racePredictions.timeHalfMarathon], ["Marathon", report.racePredictions.timeMarathon],
+  ].flatMap(([label, seconds]) => typeof seconds === "number" ? [`${label} ${duration(seconds)}`] : []).join(" · ");
+  return [
+    `${report.range.startDate} to ${report.range.endDate}`,
+    `VO2 max: ${recorded(report.vo2max)}`,
+    `Training readiness: ${recorded(report.training_readiness)} across ${count(report.training_readiness.queriedDays)} queried ${report.training_readiness.queriedDays === 1 ? "day" : "days"}`,
+    ...(predictions ? [`Race predictions: ${predictions}`] : []),
+    ...(report.issues.length ? [`${count(report.issues.length)} issues; use --json for details.`] : []),
+  ].map(line => block(line, columns)).join("\n");
+}
+
 export function resultBody(command: Command, result: unknown, columns: number, options: ViewOptions = {}) {
   if (/^athlete (use|current|clear)$/.test(command.name)) {
     const selection = result as { active: Athlete | null; staleId?: string };
@@ -245,6 +356,9 @@ export function resultBody(command: Command, result: unknown, columns: number, o
   }
   if (command.name === "training list") return trainingBody(result, columns, options);
   if (command.name === "training summary") return summaryBody(result, columns, options.units ?? "metric");
+  if (command.name === "training detail") return detailBody(result, columns, options.units ?? "metric");
+  if (command.name === "garmin enrich") return enrichBody(result, columns);
+  if (command.name === "garmin metrics") return metricsBody(result, columns);
   if (command.name === "garmin backfill") return historyBody(result as SyncReport, columns);
   return dataLines(result, columns).join("\n");
 }

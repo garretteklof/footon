@@ -5,13 +5,15 @@ export const VITALS_METRICS = [
   "resting_heart_rate",
   "hrv_rmssd",
   "sleep_duration",
+  "vo2max",
+  "training_readiness",
   "fatigue",
   "soreness",
   "recovery",
 ] as const;
 
 export type VitalsMetric = typeof VITALS_METRICS[number];
-export type VitalsUnit = "kg" | "bpm" | "ms" | "minutes" | "score_0_10";
+export type VitalsUnit = "kg" | "bpm" | "ms" | "minutes" | "score_0_10" | "score_0_100" | "ml/kg/min";
 
 const sourceSchema = z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/);
 const sourceKeySchema = z.string().trim().min(1).max(200);
@@ -28,6 +30,8 @@ export const observationInputSchema = z.discriminatedUnion("metric", [
   baseInputSchema.extend({ metric: z.literal("resting_heart_rate"), value: z.number().finite().positive().max(250), unit: z.literal("bpm") }),
   baseInputSchema.extend({ metric: z.literal("hrv_rmssd"), value: z.number().finite().positive().max(500), unit: z.literal("ms") }),
   baseInputSchema.extend({ metric: z.literal("sleep_duration"), value: z.number().finite().min(0).max(1440), unit: z.literal("minutes") }),
+  baseInputSchema.extend({ metric: z.literal("vo2max"), value: z.number().finite().min(10).max(100), unit: z.literal("ml/kg/min") }),
+  baseInputSchema.extend({ metric: z.literal("training_readiness"), value: z.number().finite().min(0).max(100), unit: z.literal("score_0_100") }),
   baseInputSchema.extend({ metric: z.literal("fatigue"), value: z.number().finite().min(0).max(10), unit: z.literal("score_0_10") }),
   baseInputSchema.extend({ metric: z.literal("soreness"), value: z.number().finite().min(0).max(10), unit: z.literal("score_0_10") }),
   baseInputSchema.extend({ metric: z.literal("recovery"), value: z.number().finite().min(0).max(10), unit: z.literal("score_0_10") }),

@@ -30,3 +30,12 @@ export const completedActivities = sqliteTable("completed_activities", {
   uniqueIndex("completed_activities_source_key").on(table.userId, table.source, table.sourceKey)
     .where(sql`${table.sourceKey} IS NOT NULL`),
 ]);
+
+/** Garmin-sourced workout detail. One row per enriched activity; absence means not enriched. */
+export const activityDetails = sqliteTable("activity_details", {
+  activityId: text("activity_id").primaryKey().references(() => completedActivities.id, { onDelete: "cascade" }),
+  lapsJson: text("laps_json").notNull(),
+  zonesJson: text("zones_json").notNull(),
+  weatherJson: text("weather_json"),
+  enrichedAt: text("enriched_at").notNull(),
+});

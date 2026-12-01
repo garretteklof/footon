@@ -3,9 +3,14 @@ import { closeFixtures, fixture } from "./training-fixture";
 import {
   athleteProfileSchema,
   completedActivityInputSchema,
+  countActivitiesAwaitingDetail,
+  getActivitiesAwaitingDetail,
+  getActivityDetail,
   getAthleteProfile,
   getCompletedActivities,
+  getLatestCompletedActivity,
   recordCompletedActivity,
+  saveActivityDetail,
   setAthleteProfile,
   summarizeTrainingRange,
   upsertImportedActivity,
@@ -132,4 +137,39 @@ test("range summaries aggregate any span without returning activities", () => {
     .toMatchObject({ activityType: "run", activities: 1, distanceMeters: 10000 });
   expect(summarizeTrainingRange(x.db, x.alice, { startDate: "2030-01-01", endDate: "2030-12-31" }))
     .toMatchObject({ activities: 0, activeDays: 0, distanceMeters: 0, averagePaceSecondsPerKm: null, averageHeartRateBpm: null });
+});
+
+test("Garmin activity detail is stored per activity, isolated per user, and queues for enrichment", () => {
+  const x = fixture();
+  const activity = recordCompletedActivity(x.db, x.alice, "America/Los_Angeles", {
+    activityType: "run", startedAt: "2026-10-20T15:00:00Z", durationSeconds: 3600, distanceMeters: 10000,
+  });
+  recordCompletedActivity(x.db, x.bob, "UTC", { activityType: "run", startedAt: "2026-10-21T15:00:00Z", durationSeconds: 1800 });
+
+  expect(getActivitiesAwaitingDetail(x.db, x.alice, 10).map(row => row.id)).toEqual([activity.id]);
+  expect(countActivitiesAwaitingDetail(x.db, x.alice)).toBe(1);
+  expect(countActivitiesAwaitingDetail(x.db, x.alice, { startDate: "2026-11-01", endDate: "2026-11-30" })).toBe(0);
+
+  const detail = saveActivityDetail(x.db, x.alice, activity.id, {
+    laps: [{
+      index: 1, distanceMeters: 1000, durationSeconds: 300, movingDurationSeconds: 295,
+      averageHeartRateBpm: 140, maxHeartRateBpm: 165, elevationGainMeters: 12, calories: 90,
+      averageCadence: 160, averagePowerWatts: 240, maxPowerWatts: 300,
+    }],
+    zones: { heartRate: [{ zone: 1, seconds: 600, lowBoundary: 107 }], power: [] },
+    weather: { temperatureC: 7.2, humidityPercent: 93, windSpeedKph: 21, windDirection: "n", condition: "Cloudy", station: "KMDW" },
+  });
+  expect(detail.laps[0]).toMatchObject({ index: 1, distanceMeters: 1000, averageHeartRateBpm: 140 });
+  expect(getActivityDetail(x.db, x.alice, activity.id)).toMatchObject({
+    activityId: activity.id, zones: { heartRate: [{ zone: 1, seconds: 600 }] }, weather: { humidityPercent: 93 },
+  });
+  expect(getActivityDetail(x.db, x.bob, activity.id)).toBeUndefined();
+  expect(() => saveActivityDetail(x.db, x.bob, activity.id, { laps: [], zones: { heartRate: [], power: [] }, weather: null }))
+    .toThrow("Unknown activity");
+  expect(countActivitiesAwaitingDetail(x.db, x.alice)).toBe(0);
+
+  saveActivityDetail(x.db, x.alice, activity.id, { laps: [], zones: { heartRate: [], power: [] }, weather: null });
+  expect(getActivityDetail(x.db, x.alice, activity.id)?.laps).toEqual([]);
+  expect(getActivityDetail(x.db, x.alice, activity.id)?.weather).toBeNull();
+  expect(getLatestCompletedActivity(x.db, x.alice)?.id).toBe(activity.id);
 });

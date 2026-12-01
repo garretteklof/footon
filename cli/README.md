@@ -36,6 +36,15 @@ footon training summary --from 2020-01-01 --to 2026-12-31
 
 `training list` prints an aligned table of local date, activity, distance, moving time, pace, and average heart rate. `--units metric|imperial` switches distance and pace, `--limit` caps the rows shown (default 100), and `--all` returns the whole range. `--details` adds every stored field below the table. `--json` always returns the complete records, so the table options never change machine output. `training summary` aggregates an arbitrary range without listing activities: activity and active-day counts, distance, moving and elapsed time, elevation, per-type counts, average pace, and heart rate.
 
+```sh
+footon garmin enrich --limit 10            # fetch laps, zones, and weather for the newest unenriched activities
+footon garmin metrics --days 14           # import Garmin VO2 max and training readiness
+footon training detail                    # latest activity, with laps, zones, and weather
+footon training detail --id <activity> --units imperial
+```
+
+`garmin enrich` works through a bounded queue of activities that have no stored detail yet, so rerunning it resumes where it stopped; `--from`/`--to` restrict the queue to a local-date range and `--limit` caps each run at 200. `training detail` reads only local records and says so when the activity has not been enriched.
+
 ## Active athlete
 
 ```sh

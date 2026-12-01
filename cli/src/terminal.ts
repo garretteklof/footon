@@ -124,7 +124,7 @@ async function interactiveCommand(command: Command) {
   }
   if (command.name === "athlete edit" && flags.name === undefined && flags.timezone === undefined && flags.background === undefined && flags.preferences === undefined) return;
   if (command.athlete === "diagnostic" && (flags.live === "garmin" || flags.live === "final-surge")) await pickIfNeeded(flags);
-  const remote = /^(training plan|food (search|log)|garmin (bind|sync|backfill))$/.test(command.name) || !!flags.live;
+  const remote = /^(training plan|food (search|log)|garmin (bind|sync|backfill|enrich|metrics))$/.test(command.name) || !!flags.live;
   const progress = remote ? ui.spinner() : undefined;
   progress?.start("Contacting provider");
   try {
@@ -217,7 +217,7 @@ export async function main(argv: string[]) {
       request.values[request.command.argument.name] = await chooseAthlete();
     }
     let selected: AthleteContext | undefined;
-    const spinner = !json && tty() && /^(training plan|food (search|log)|garmin (bind|sync|backfill))$/.test(request.command.name) ? ui.spinner() : undefined;
+    const spinner = !json && tty() && /^(training plan|food (search|log)|garmin (bind|sync|backfill|enrich|metrics))$/.test(request.command.name) ? ui.spinner() : undefined;
     spinner?.start("Contacting provider");
     let result: unknown;
     try {

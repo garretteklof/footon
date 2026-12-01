@@ -11,6 +11,8 @@ footon garmin auth --athlete alex
 footon garmin bind --athlete alex
 footon garmin backfill --athlete alex --all
 footon garmin backfill --athlete alex --from 2026-10-01 --to 2026-10-07
+footon garmin enrich --athlete alex --limit 10
+footon garmin metrics --athlete alex --days 14
 footon garmin sync --athlete alex --days 14
 footon garmin coverage --athlete alex --from 2026-10-01 --to 2026-10-07 --json
 ```
@@ -36,6 +38,14 @@ Incremental `sync` is unchanged. It defaults to seven lookback days and revisits
 Garmin activity start times use `startTimeGMT` when present. The importer uses `startTimeLocal` only when GMT time is absent. It maps known activity types to Blocks types and maps other types to `other`.
 
 Missing values do not become zero. The importer skips missing measurements and reports malformed records. It does not import body composition, FIT files, GPS tracks, or activity streams.
+
+## Activity detail and training metrics
+
+`garmin enrich` adds Garmin's own workout detail to completed activities: auto laps from `activities.splits` (distance, duration, moving time, heart rate, cadence, power, calories, elevation), time in heart-rate and power zones, and weather. Weather arrives in the account's measurement system (`statute_us` or `metric`) and is stored in Celsius and kph; if Garmin does not report the system, weather is left empty rather than guessing.
+
+Enrichment is queued, not exhaustive. It selects activities with no stored detail, newest first, and writes one row per activity, so a later run resumes at the first unenriched activity and never re-downloads a completed one. `--limit` bounds a run (default 25, max 200) and `--from`/`--to` restrict the queue. Failed activities stay queued and are retried; rate limits honor `Retry-After`. Each activity costs four requests. The remaining client capabilities are intentionally not fetched per activity: the `details` time series (large chart/polyline payloads), `typedsplits`, `split_summaries`, and original-file downloads.
+
+`garmin metrics` imports longitudinal metrics Garmin already computed: VO2 max for the requested range in one request, daily training-readiness scores for at most the most recent 14 days, and current race predictions in the response. VO2 max and readiness are stored as Vitals observations, so repeated runs update rather than duplicate. Race predictions are reported but not stored.
 
 ## Updates and sync state
 

@@ -127,3 +127,26 @@ test("invalid timezones and malformed observation timestamps are rejected withou
   expect(() => recordObservation(db, "alice", "UTC", { metric: "fatigue", value: 3, unit: "score_0_10", observedAt: "2026-10-20T15:00:00" })).toThrow();
   expect(sqlite.query("SELECT count(*) AS count FROM vitals_observations").get()).toEqual({ count: 0 });
 });
+
+test("Garmin VO2 max and training readiness use dedicated units and ranges", () => {
+  const x = fixture();
+  const observedAt = "2026-11-29T18:00:00.000Z";
+  const vo2 = upsertImportedObservation(x.db, "alice", "America/Los_Angeles", {
+    metric: "vo2max", value: 65.6, unit: "ml/kg/min", observedAt, source: "garmin", sourceKey: "garmin:vo2max:2026-11-29",
+  });
+  expect(vo2.status).toBe("imported");
+  expect(vo2.record).toMatchObject({ metric: "vo2max", unit: "ml/kg/min", value: 65.6 });
+  const readiness = upsertImportedObservation(x.db, "alice", "America/Los_Angeles", {
+    metric: "training_readiness", value: 42, unit: "score_0_100", observedAt, source: "garmin", sourceKey: "garmin:readiness:2026-11-29",
+  });
+  expect(readiness.record).toMatchObject({ metric: "training_readiness", unit: "score_0_100", value: 42 });
+  expect(observationInputSchema.safeParse({ metric: "vo2max", value: 150, unit: "ml/kg/min" }).success).toBe(false);
+  expect(observationInputSchema.safeParse({ metric: "training_readiness", value: 101, unit: "score_0_100" }).success).toBe(false);
+  expect(observationInputSchema.safeParse({ metric: "vo2max", value: 60, unit: "score_0_100" }).success).toBe(false);
+
+  const summary = summarizeVitals(x.db, "alice", { startDate: "2026-11-01", endDate: "2026-11-30" });
+  expect(summary.metrics.vo2max).toMatchObject({ unit: "ml/kg/min", sampleCount: 1, latest: 65.6 });
+  expect(summary.metrics.training_readiness).toMatchObject({ unit: "score_0_100", sampleCount: 1, latest: 42 });
+  expect(getLatestObservation(x.db, "alice", "vo2max")?.value).toBe(65.6);
+  expect(getLatestObservation(x.db, "bob", "vo2max")).toBeUndefined();
+});
