@@ -30,6 +30,15 @@ function success(result: ReturnType<ReturnType<typeof fixture>["call"]>): unknow
   return JSON.parse(result.stdout) as unknown;
 }
 
+test("training help examples use runnable activity UUIDs", () => {
+  const { call } = fixture();
+  for (const command of ["similar", "compare"]) {
+    const help = call("training", command, "--help");
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("00000000-0000-4000-8000-000000000000");
+  }
+});
+
 test("food search reports missing credentials before opening or creating a database", () => {
   const { home, call } = fixture();
   const result = call("food", "search", "--query", "oats", "--json");

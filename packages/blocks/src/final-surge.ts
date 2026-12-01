@@ -9,11 +9,13 @@ const retryAfter = new Map<string, number>();
 const sessionKey = (user: TrainingUser) => `${user.id}:${user.training?.email ?? ""}`;
 export class AccountMismatchError extends Error {}
 
-function normalize(raw: unknown): Workout {
-  if (!object(raw) || typeof raw.workout_date !== "string") throw new Error("Invalid Final Surge workout");
+function normalize(raw: unknown): Workout | null {
+  if (!object(raw) || typeof raw.workout_date !== "string") return null;
+  let date: string;
+  try { date = validateDate(raw.workout_date.slice(0, 10)); } catch { return null; }
   const status = text(raw.workout_status_text)?.trim().toLowerCase();
   return {
-    date: validateDate(raw.workout_date.slice(0, 10)),
+    date,
     name: text(raw.name), description: text(raw.description),
     status: status === "planned" || status === "completed" ? status : "unknown",
     isRace: typeof raw.is_race === "boolean" ? raw.is_race : null,
@@ -51,7 +53,7 @@ async function session(user: TrainingUser, http: typeof fetch) {
   }
   return pending;
 }
-export async function getWorkouts(user: TrainingUser, accountId: string | null, start: string, end: string, http: typeof fetch): Promise<{ accountId: string; workouts: Workout[] }> {
+export async function getWorkouts(user: TrainingUser, accountId: string | null, start: string, end: string, http: typeof fetch): Promise<{ accountId: string; workouts: Workout[]; rejected: number }> {
   const key = sessionKey(user);
   if ((retryAfter.get(key) ?? 0) > Date.now()) throw new Error("Final Surge temporarily unavailable; retry later");
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -73,7 +75,8 @@ export async function getWorkouts(user: TrainingUser, accountId: string | null, 
     if (!response.ok) throw new Error("Final Surge workout request failed");
     const body: unknown = await response.json().catch(() => null);
     if (!object(body) || body.success === false || !Array.isArray(body.data)) throw new Error("Invalid Final Surge workout response");
-    return { accountId: current.userKey, workouts: body.data.map(normalize) };
+    const workouts = body.data.map(normalize).filter((workout): workout is Workout => workout !== null);
+    return { accountId: current.userKey, workouts, rejected: body.data.length - workouts.length };
   }
   throw new Error("Final Surge authentication failed");
 }

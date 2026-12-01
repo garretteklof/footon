@@ -15,7 +15,12 @@ const server = new McpServer({ name: "footon", version: "0.1.0" });
 
 async function result(work: () => unknown) {
   try {
-    return { content: [{ type: "text" as const, text: JSON.stringify(await work(), null, 2) }] };
+    const value = await work();
+    if (value !== null && typeof value === "object" && "success" in value && value.success === false) {
+      const failure = value as { error?: { message?: unknown } };
+      throw new Error(typeof failure.error?.message === "string" ? failure.error.message : "Request failed");
+    }
+    return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
   } catch (error) {
     return {
       isError: true,
@@ -37,23 +42,23 @@ function forSender(
   });
 }
 
-server.registerTool("getWeeklyTrainingPlan", {
-  description: "Current Monday–Sunday training week for the trusted requesting iMessage sender. Check stale and unknown statuses.",
+server.registerTool("get_weekly_training_plan", {
+  description: "Current Monday–Sunday training week for the trusted requesting iMessage sender. May contact the provider when the cache is stale; check stale and unknown statuses.",
   inputSchema: z.object({}).strict(),
 }, (_args, ctx) => forSender(ctx, user => getTrainingPlan(app, user, "week")));
 
-server.registerTool("getUpcomingWorkouts", {
-  description: "Upcoming workouts for the trusted requesting iMessage sender, including today, completed and unknown statuses.",
+server.registerTool("get_upcoming_workouts", {
+  description: "Upcoming workouts for the trusted requesting iMessage sender, including today, completed and unknown statuses. May contact the provider when the cache is stale.",
   inputSchema: z.object({ days: z.number().int().min(1).max(90).default(14) }).strict(),
 }, ({ days }, ctx) => forSender(ctx, user => getTrainingPlan(app, user, { days })));
 
-server.registerTool("getWorkoutForDate", {
-  description: "All workouts on a local date for the trusted requesting iMessage sender.",
+server.registerTool("get_workout_for_date", {
+  description: "All workouts on a local date for the trusted requesting iMessage sender. May fetch only that date from the provider when it is outside the active planning cache.",
   inputSchema: z.object({ date: z.string() }).strict(),
 }, ({ date }, ctx) => forSender(ctx, user => getTrainingPlan(app, user, { date })));
 
-server.registerTool("refreshTrainingPlan", {
-  description: "Refresh current and following training weeks for the trusted requesting iMessage sender.",
+server.registerTool("refresh_training_plan", {
+  description: "Refresh current and following training weeks for the trusted requesting iMessage sender. This may contact the provider.",
   inputSchema: z.object({}).strict(),
 }, (_args, ctx) => forSender(ctx, user => getTrainingPlan(app, user, "refresh")));
 
@@ -83,7 +88,7 @@ server.registerTool("get_weekly_training_summary", {
   inputSchema: z.object({ weekOf: z.iso.date().optional() }).strict(),
 }, ({ weekOf }, ctx) => forSender(ctx, user => {
   const { week, garmin } = getTrainingEvidence(app, user, weekOf);
-  return { ...week, garminSync: { activities: garmin } };
+  return { ...week, garmin };
 }));
 
 server.registerTool("get_activity_detail", {
@@ -108,7 +113,7 @@ server.registerTool("get_training_metrics", {
   inputSchema: z.object({}).strict(),
 }, (_args, ctx) => forSender(ctx, user => {
   const latest = (metric: "vo2max" | "training_readiness") => {
-    const observation = getLatestObservation(db, user.id, metric);
+    const observation = getLatestObservation(db, user.id, metric, "garmin");
     return observation === undefined ? null : {
       metric: observation.metric, value: observation.value, unit: observation.unit,
       localDate: observation.localDate, observedAt: observation.observedAt, source: observation.source,
@@ -215,9 +220,9 @@ function withoutUserId<T extends { userId: string }>(value: T): Omit<T, "userId"
 }
 
 const manualObservationInputSchema = z.object({
-  metric: z.enum(VITALS_METRICS),
+  metric: z.enum(["body_weight", "resting_heart_rate", "hrv_rmssd", "sleep_duration", "fatigue", "soreness", "recovery"]),
   value: z.number().finite(),
-  unit: z.enum(["kg", "bpm", "ms", "minutes", "score_0_10", "score_0_100", "ml/kg/min"]),
+  unit: z.enum(["kg", "bpm", "ms", "minutes", "score_0_10"]),
   observedAt: z.string().datetime({ offset: true }).optional(),
   note: z.string().trim().max(1000).optional(),
 }).strict().superRefine((input, context) => {
@@ -230,6 +235,7 @@ const observationRangeInputSchema = z.object({
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   metric: z.enum(VITALS_METRICS).optional(),
+  limit: z.number().int().min(1).max(1000).default(500),
 }).strict();
 
 server.registerTool("record_observation", {
@@ -241,11 +247,16 @@ server.registerTool("record_observation", {
 }));
 
 server.registerTool("get_observations", {
-  description: "Retrieve physiological observations for the trusted requesting iMessage sender in an inclusive local-date range.",
+  description: "Retrieve physiological observations for the trusted requesting iMessage sender in an inclusive local-date range. At most 1000 rows; narrow the range if truncated.",
   inputSchema: observationRangeInputSchema,
-}, ({ startDate, endDate, metric }, ctx) => forSender(ctx, user =>
-  getObservations(db, user.id, { startDate, endDate, ...(metric ? { metric } : {}) }).map(withoutUserId),
-));
+}, ({ startDate, endDate, metric, limit }, ctx) => forSender(ctx, user => {
+  const rows = getObservations(db, user.id, { startDate, endDate, ...(metric ? { metric } : {}) });
+  return {
+    startDate, endDate, ...(metric ? { metric } : {}),
+    observations: rows.slice(0, limit).map(withoutUserId),
+    truncated: rows.length > limit,
+  };
+}));
 
 server.registerTool("get_vitals_summary", {
   description: "Summarize physiological observations for the trusted requesting iMessage sender. Includes sample counts, means, first-to-latest changes, and insufficient-data status; it does not diagnose or calculate readiness.",

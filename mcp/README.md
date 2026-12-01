@@ -16,10 +16,10 @@ Provision the athlete with `footon athlete add`, then use `footon athlete identi
 | `update_entry` | Edit an owned food record. |
 | `delete_entry` | Delete an owned food record. |
 | `daily_nutrition_summary` | Return entries and totals for a local day. |
-| `getWeeklyTrainingPlan` | Return the current Monday-to-Sunday plan. |
-| `getUpcomingWorkouts` | Return workouts for up to 90 days. |
-| `getWorkoutForDate` | Return workouts for a local date. |
-| `refreshTrainingPlan` | Refresh the current and next training weeks. |
+| `get_weekly_training_plan` | Return the current Monday-to-Sunday plan; may refresh the provider when the cache is stale. |
+| `get_upcoming_workouts` | Return workouts for up to 90 days; may refresh the provider when the cache is stale. |
+| `get_workout_for_date` | Return workouts for a local date; a historical date is fetched only for that date. |
+| `refresh_training_plan` | Refresh the current and next training weeks; this may contact the provider. |
 | `get_athlete_profile` | Read background, preferences, goals, PRs, and target races; returns `null` when not recorded. |
 | `get_completed_activities` | List summaries for up to 90 inclusive local dates; optional activity type and at most 100 rows. Narrow a truncated range. |
 | `get_weekly_training_summary` | Summarize completed runs for the local Monday–Sunday week containing `weekOf` (defaults to today) and show Garmin activity query coverage. |
@@ -30,12 +30,12 @@ Provision the athlete with `footon athlete add`, then use `footon athlete identi
 | `find_similar_workouts` | Rank prior same-source runs by distance, terrain, and inferred split shape; at most 10 matches, with pace shown as an outcome rather than a ranking input. |
 | `compare_workouts` | Return signed descriptive differences and comparability context for two owned runs; later references remain descriptive and lap sequences are omitted. |
 | `record_observation` | Record a manual Vitals observation for the trusted sender. |
-| `get_observations` | Return Vitals observations for a local-date range. |
-| `get_vitals_summary` | Return Vitals means, changes, sample counts, and data sufficiency. |
+| `get_observations` | Return Vitals observations for a local-date range, capped at 1000 rows with a truncation flag. |
+| `get_vitals_summary` | Return per-source means, changes, sample days, and data sufficiency; sources are not pooled. |
 
-The new training reads are local-only. Weekly totals count recorded runs, including manual ones; distance and moving time are partial totals with counts, and are `null` when entirely unknown. Garmin freshness shows the latest overlapping window's status, the last actual request timestamp in the week, and dates not covered by a successful query. Missing coverage (including future dates) is not evidence of rest, and queried dates are not proof that every activity reached Garmin. Activity detail exists only for activities the CLI has enriched; request time is not part of these tools. The summary does not match workouts to a plan, and nothing here scores readiness beyond the Garmin values that were imported.
+The new training reads are local-only. Weekly totals count recorded runs, including manual ones; distance and moving time are partial totals with counts, and are `null` when entirely unknown. The weekly summary returns the same `garmin` coverage object as the CLI. Garmin freshness includes an explicit `covered` flag over the requested range; `status` is the latest attempt, not proof of coverage. Missing coverage (including future dates) is not evidence of rest, and queried dates are not proof that every activity reached Garmin. Activity detail exists only for activities the CLI has enriched; request time is not part of these tools. The summary does not match workouts to a plan, and nothing here scores readiness beyond the Garmin values that were imported.
 
-The Vitals tools resolve the user from the trusted sender. They do not accept user IDs, source names, or source keys. Provider imports use the Vitals package directly, outside MCP.
+The Vitals tools resolve the user from the trusted sender. They do not accept user IDs, source names, or source keys. Provider imports use the Vitals package directly, outside MCP. `get_training_metrics` returns only Garmin-sourced VO2 max and training-readiness values; manual observations cannot satisfy those slots.
 
 Example tool arguments:
 

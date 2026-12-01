@@ -53,6 +53,10 @@ function activityId(flags: Flags, key: string) {
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) throw new Error(`--${key} must be a UUID`);
   return id;
 }
+function withoutUserId<T extends { userId: string }>(value: T): Omit<T, "userId"> {
+  const { userId: _userId, ...rest } = value;
+  return rest;
+}
 function date(v: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error("Use YYYY-MM-DD for dates");
   return Temporal.PlainDate.from(v).toString();
@@ -211,7 +215,7 @@ export const commands: Command[] = [
     field("limit","Maximum records (default 100)"),{name:"all",description:"Return every activity in the range",boolean:true}],false,(db,u,f)=>{
     if (f.all === true && value(f,"limit") !== undefined) throw new Error("Choose --all or --limit, not both");
     const limit = f.all === true ? undefined : value(f,"limit") !== undefined ? integer(f,"limit",1,1_000_000) : 100;
-    return getCompletedActivities(db,u.id,{...dateRange(f),activityType:value(f,"type") as typeof ACTIVITY_TYPES[number] | undefined},limit);
+    return getCompletedActivities(db,u.id,{...dateRange(f),activityType:value(f,"type") as typeof ACTIVITY_TYPES[number] | undefined},limit).map(withoutUserId);
   }),
   scoped("training summary", "Summarize completed activities over a range", [...dates,opts.atype,units],false,(db,u,f)=>summarizeTrainingRange(db,u.id,{...dateRange(f),activityType:value(f,"type") as typeof ACTIVITY_TYPES[number] | undefined})),
   scoped("training trends", "Review logged running volume, query coverage, intensity schemes, and available physiology", [field("from", "Start date (YYYY-MM-DD)"),field("to", "End date (YYYY-MM-DD)"),field("bucket", "Bucket interval", false, ["week", "month"]),units],false,(db,u,f)=>getTrainingTrends(appContext(db),u,{...optionalRange(f),bucket:value(f,"bucket") as "week"|"month"|undefined})),
@@ -224,8 +228,7 @@ export const commands: Command[] = [
   scoped("training detail", "Show one activity with Garmin laps, zones, and weather", [field("id","Activity ID (default: latest activity)"),units],false,(db,u,f)=>{
     const requested = value(f,"id");
     const activity = requested === undefined ? getLatestCompletedActivity(db,u.id) : getCompletedActivity(db,u.id,requested);
-    if (!activity) throw new Error(requested === undefined ? "No completed activities yet" : `Unknown activity ${requested}`);
-    return { activity, detail: getActivityDetail(db,u.id,activity.id) ?? null };
+    return activity ? { activity: withoutUserId(activity), detail: getActivityDetail(db,u.id,activity.id) ?? null } : null;
   }),
   scoped("training week", "Summarize weekly running", [opts.week],false,(db,u,f)=>{
     const { week, garmin } = getTrainingEvidence(appContext(db), u, f["week-of"] ? date(need(f,"week-of")) : undefined);
@@ -246,8 +249,8 @@ export const commands: Command[] = [
     return updateManualObservation(db,u.id,need(f,"entry"),{...(amount===undefined?{}:{value:amount}),...(at===undefined?{}:{observedAt:at}),...(note===undefined?{}:{note:note||null})})??null;
   }),
   scoped("vitals remove", "Remove a manual observation", [entry,confirm],true,(db,u,f)=>{yes(f);return {removed:deleteManualObservation(db,u.id,need(f,"entry"))};}),
-  scoped("vitals list", "List physiological observations", [...dates,{...metric,required:false}],false,(db,u,f)=>getObservations(db,u.id,{...dateRange(f),metric:value(f,"metric") as typeof VITALS_METRICS[number] | undefined})),
-  scoped("vitals latest", "Get the latest observation for a metric", [metric],false,(db,u,f)=>getLatestObservation(db,u.id,need(f,"metric") as typeof VITALS_METRICS[number])??null),
+  scoped("vitals list", "List physiological observations", [...dates,{...metric,required:false}],false,(db,u,f)=>getObservations(db,u.id,{...dateRange(f),metric:value(f,"metric") as typeof VITALS_METRICS[number] | undefined}).map(withoutUserId)),
+  scoped("vitals latest", "Get the latest observation for a metric", [metric],false,(db,u,f)=>{const observation=getLatestObservation(db,u.id,need(f,"metric") as typeof VITALS_METRICS[number]);return observation?withoutUserId(observation):null;}),
   scoped("vitals summary", "Summarize physiological observations", dates,false,(db,u,f)=>summarizeVitals(db,u.id,dateRange(f))),
   cmd("integrations fdc check", "Check FoodData Central access online", [], async () => {
     await createFoodClient({ home: resolveFootonHome() }, { required: true }).searchFoods("oats", 1);

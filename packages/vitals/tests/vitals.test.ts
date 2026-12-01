@@ -94,6 +94,40 @@ test("imported observations update provider revisions and leave manual entries u
   expect(() => upsertImportedObservation(db, "alice", "UTC", { ...input, sourceKey: undefined })).toThrow();
 });
 
+test("reimporting an observation preserves the original event timezone", () => {
+  const { db } = fixture();
+  const input = {
+    metric: "resting_heart_rate" as const, value: 52, unit: "bpm" as const,
+    observedAt: "2026-10-05T01:00:00Z", source: "garmin", sourceKey: "rhr:boundary",
+  };
+  const first = upsertImportedObservation(db, "alice", "UTC", input);
+  const movedProfile = upsertImportedObservation(db, "alice", "America/Los_Angeles", input);
+  expect(first.record).toMatchObject({ localDate: "2026-10-05", timezone: "UTC" });
+  expect(movedProfile).toMatchObject({ status: "unchanged", record: { localDate: "2026-10-05", timezone: "UTC" } });
+});
+
+test("latest observation can be restricted to an imported source", () => {
+  const { db } = fixture();
+  upsertImportedObservation(db, "alice", "UTC", {
+    metric: "training_readiness", value: 42, unit: "score_0_100", observedAt: "2026-10-20T12:00:00Z", source: "garmin", sourceKey: "garmin:readiness:2026-10-20",
+  });
+  recordObservation(db, "alice", "UTC", { metric: "training_readiness", value: 80, unit: "score_0_100", observedAt: "2026-10-21T12:00:00Z" });
+  expect(getLatestObservation(db, "alice", "training_readiness")?.value).toBe(80);
+  expect(getLatestObservation(db, "alice", "training_readiness", "garmin")?.value).toBe(42);
+});
+
+test("vitals summary uses one reading per day and keeps sources separate", () => {
+  const { db } = fixture();
+  recordObservation(db, "alice", "UTC", { metric: "body_weight", value: 70, unit: "kg", observedAt: "2026-10-20T08:00:00Z" });
+  recordObservation(db, "alice", "UTC", { metric: "body_weight", value: 72, unit: "kg", observedAt: "2026-10-20T20:00:00Z" });
+  upsertImportedObservation(db, "alice", "UTC", {
+    metric: "body_weight", value: 65, unit: "kg", observedAt: "2026-10-21T12:00:00Z", source: "garmin", sourceKey: "weight-day-2",
+  });
+  const summary = summarizeVitals(db, "alice", { startDate: "2026-10-20", endDate: "2026-10-21" }).metrics.body_weight;
+  expect(summary).toMatchObject({ source: "garmin", sampleCount: 1, mean: 65, first: 65, latest: 65 });
+  expect(summary.series.map(series => [series.source, series.sampleCount, series.mean])).toEqual([["garmin", 1, 65], ["manual", 1, 72]]);
+});
+
 test("only the owning user can update or delete manually entered observations", () => {
   const { db } = fixture();
   const manual = recordObservation(db, "alice", "America/Los_Angeles", { metric: "resting_heart_rate", value: 52, unit: "bpm" });

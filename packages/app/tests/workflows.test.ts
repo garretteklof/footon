@@ -37,7 +37,7 @@ test("training evidence combines the week with Garmin coverage and makes no prov
       runs: 2, runDays: 2, elapsedSeconds: 3000, knownDistanceMeters: 4000, runsWithDistance: 1,
     });
     expect(evidence.garmin).toEqual({
-      status: "unattempted", lastAttemptAt: null, latestWindow: null,
+      status: "unattempted", covered: false, lastAttemptAt: null, latestWindow: null,
       uncovered: [{ startDate: "2026-10-19", endDate: "2026-10-25" }],
     });
   } finally { globalThis.fetch = original; }

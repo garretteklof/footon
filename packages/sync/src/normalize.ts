@@ -331,8 +331,9 @@ export function normalizeTrainingReadiness(raw: unknown, date: string, timeZone:
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const entries = raw.map(object).filter((entry): entry is Record<string, unknown> => entry !== undefined);
   if (!entries.length) return undefined;
-  const entry = entries.find(item => item.calendarDate === date) ?? entries[0];
+  const entry = entries.find(item => item.calendarDate === date);
   const reference = `readiness:${date}`;
+  if (!entry) return skipped(reference, "Training readiness date does not match the requested date");
   const score = optionalNumber(entry.score, true);
   if (score === null) return failed(reference, "Training readiness score is not numeric");
   if (score === undefined) return failed(reference, "Training readiness score is missing");

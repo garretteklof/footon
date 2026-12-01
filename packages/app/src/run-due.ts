@@ -199,15 +199,28 @@ async function historyOutcome(
     range = { startDate: pinned.historyStart, endDate: pinned.historyEnd };
   }
   const windows = chunkDateRange(range, HISTORY_SLICE_DAYS);
-  const covers = (window: { startDate: string; endDate: string }) => SYNC_DATASETS.some(dataset =>
+  const MAX_WINDOW_FAILURES = 3;
+  const gaps = (window: { startDate: string; endDate: string }) => SYNC_DATASETS.some(dataset =>
     getUncoveredSyncRanges(getSyncWindows(ctx.db, athlete.id, "garmin", dataset, window), window).length > 0);
-  const index = windows.findIndex(covers);
-  if (index < 0) return { status: "complete", nextDueAt: now.toISOString(), error: null };
+  const failures = (window: { startDate: string; endDate: string }) => SYNC_DATASETS.reduce((count, dataset) =>
+    count + getSyncWindows(ctx.db, athlete.id, "garmin", dataset, window)
+      .filter(attempt => attempt.startDate === window.startDate && attempt.endDate === window.endDate
+        && (attempt.status === "failed" || attempt.status === "partial")).length, 0);
+  const index = windows.findIndex(window => gaps(window) && failures(window) < MAX_WINDOW_FAILURES);
+  if (index < 0) {
+    if (!windows.some(gaps)) return { status: "complete", nextDueAt: now.toISOString(), error: null };
+    return {
+      status: "partial",
+      nextDueAt: new Date(now.getTime() + 24 * 60 * 60_000).toISOString(),
+      error: "Garmin history has unresolved coverage gaps; retry with sync backfill",
+    };
+  }
 
   const report = await imports.history(windows[index]);
   if (report.stop) return stopOutcome(report.stop, job, now);
   const stored = report.totals.imported + report.totals.updated + report.totals.unchanged;
-  if (covers(windows[index])) {
+  const unresolved = gaps(windows[index]);
+  if (unresolved) {
     return {
       status: stored ? "partial" : report.totals.failed ? "failed" : "partial",
       nextDueAt: retryDue(job, now),

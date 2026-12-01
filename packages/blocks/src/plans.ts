@@ -44,16 +44,52 @@ export async function trainingPlan(
   const today = localDateAt(Date.now(), timezone);
   const monday = mondayOf(today), nextSunday = addDays(monday, 13);
   let start = monday, end = query === "refresh" ? nextSunday : addDays(monday, 6);
-  if (typeof query === "object") {
-    if ("date" in query) start = end = validateDate(query.date);
-    else {
-      if (!Number.isInteger(query.days) || query.days < 1 || query.days > 90) throw new Error("days must be an integer from 1 to 90");
-      start = today; end = addDays(today, query.days - 1);
-    }
+  const requestedDate = typeof query === "object" && "date" in query ? validateDate(query.date) : null;
+  if (requestedDate !== null) start = end = requestedDate;
+  else if (typeof query === "object") {
+    if (!("days" in query)) throw new Error("Invalid training plan query");
+    if (!Number.isInteger(query.days) || query.days < 1 || query.days > 90) throw new Error("days must be an integer from 1 to 90");
+    start = today; end = addDays(today, query.days - 1);
   }
   const fresh = (value: Account | undefined) => !!value?.syncedAt && !!value.start && !!value.end
     && value.start <= start && value.end >= end && Date.now() - Date.parse(value.syncedAt) < 30 * 60000;
-  let failed = false;
+  const cachedForDate = (date: string) => (JSON.parse(account?.snapshot ?? "[]") as Workout[]).filter(workout => workout.date === date);
+  const assertOwner = (accountId: string) => {
+    const owner = db.select({ userId: trainingAccounts.userId }).from(trainingAccounts).where(and(
+      eq(trainingAccounts.provider, user.training!.provider),
+      eq(trainingAccounts.accountId, accountId),
+      ne(trainingAccounts.userId, userId),
+    )).get();
+    if (owner) throw new finalSurge.AccountMismatchError("Final Surge account is already configured for another user");
+  };
+  // Historical date reads are bounded and never replace the active planning cache.
+  if (requestedDate !== null && (requestedDate < monday || requestedDate > nextSunday)) {
+    if (account?.start && account.end && account.start <= requestedDate && account.end >= requestedDate) {
+      return {
+        provider: user.training.provider, timezone, start, end, stale: false, warning: null,
+        syncedAt: account.syncedAt, rejectedWorkouts: 0, workouts: cachedForDate(requestedDate),
+      };
+    }
+    try {
+      const fetched = await finalSurge.getWorkouts(user, account?.accountId ?? null, requestedDate, requestedDate, http);
+      assertOwner(fetched.accountId);
+      const workouts = fetched.workouts.filter(workout => workout.date === requestedDate);
+      const rejected = fetched.rejected + fetched.workouts.length - workouts.length;
+      return {
+        provider: user.training.provider, timezone, start, end, stale: false,
+        warning: rejected ? `${rejected} provider workouts could not be read and were omitted` : null,
+        syncedAt: account?.syncedAt ?? null, rejectedWorkouts: rejected, workouts,
+      };
+    } catch (error) {
+      if (error instanceof finalSurge.AccountMismatchError) throw error;
+      return {
+        provider: user.training.provider, timezone, start, end, stale: true,
+        warning: "Training provider unavailable; cached data may be incomplete or outdated",
+        syncedAt: account?.syncedAt ?? null, rejectedWorkouts: 0, workouts: cachedForDate(requestedDate),
+      };
+    }
+  }
+  let failed = false, rejected = 0;
   if (query === "refresh" || !fresh(account)) {
     const fetchStart = start < monday ? start : monday, fetchEnd = end > nextSunday ? end : nextSunday;
     db.insert(trainingRefreshState).values({ userId, refreshVersion: account?.refreshVersion ?? 0 }).onConflictDoNothing().run();
@@ -62,20 +98,17 @@ export async function trainingPlan(
     }).where(eq(trainingRefreshState.userId, userId)).returning({ refreshVersion: trainingRefreshState.refreshVersion }).get();
     if (!refresh) throw new Error("Training cache could not be initialized");
     try {
-      const { accountId, workouts } = await finalSurge.getWorkouts(user, account?.accountId ?? null, fetchStart, fetchEnd, http);
-      const owner = db.select({ userId: trainingAccounts.userId }).from(trainingAccounts).where(and(
-        eq(trainingAccounts.provider, user.training.provider),
-        eq(trainingAccounts.accountId, accountId),
-        ne(trainingAccounts.userId, userId),
-      )).get();
-      if (owner) throw new finalSurge.AccountMismatchError("Final Surge account is already configured for another user");
-      if (workouts.some(workout => workout.date < fetchStart || workout.date > fetchEnd)) throw new Error("Invalid provider range");
+      const fetched = await finalSurge.getWorkouts(user, account?.accountId ?? null, fetchStart, fetchEnd, http);
+      assertOwner(fetched.accountId);
+      const workouts = fetched.workouts.filter(workout => workout.date >= fetchStart && workout.date <= fetchEnd);
+      rejected = fetched.rejected + fetched.workouts.length - workouts.length;
+      if (!workouts.length && rejected > 0) throw new Error("Provider returned no readable workouts");
       workouts.sort((a, b) => a.date.localeCompare(b.date));
       const syncedAt = new Date().toISOString();
       db.insert(trainingAccounts).values({
         userId,
         provider: user.training.provider,
-        accountId,
+        accountId: fetched.accountId,
         credentialRef: userId,
         snapshotJson: JSON.stringify(workouts),
         startDate: fetchStart,
@@ -86,7 +119,7 @@ export async function trainingPlan(
         target: trainingAccounts.userId,
         set: {
           provider: user.training.provider,
-          accountId,
+          accountId: fetched.accountId,
           credentialRef: userId,
           snapshotJson: JSON.stringify(workouts),
           startDate: fetchStart,
@@ -106,8 +139,9 @@ export async function trainingPlan(
   const stale = failed || !fresh(latest);
   return {
     provider: user.training.provider, timezone, start, end, stale,
-    warning: stale ? "Training provider unavailable; cached data may be incomplete or outdated" : null,
-    syncedAt: latest?.syncedAt ?? null,
+    warning: stale ? "Training provider unavailable; cached data may be incomplete or outdated"
+      : rejected ? `${rejected} provider workouts could not be read and were omitted` : null,
+    syncedAt: latest?.syncedAt ?? null, rejectedWorkouts: rejected,
     workouts: (JSON.parse(latest?.snapshot ?? "[]") as Workout[]).filter(workout => workout.date >= start && workout.date <= end),
   };
 }

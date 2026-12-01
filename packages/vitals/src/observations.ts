@@ -32,8 +32,8 @@ export type ImportedObservationResult = {
   status: "imported" | "updated" | "unchanged";
   record: Observation;
 };
-export type MetricSummary = {
-  metric: VitalsMetric;
+export type MetricSeries = {
+  source: string;
   unit: VitalsUnit;
   sampleCount: number;
   mean: number | null;
@@ -42,6 +42,7 @@ export type MetricSummary = {
   change: number | null;
   status: "sufficient_data" | "insufficient_data";
 };
+export type MetricSummary = MetricSeries & { metric: VitalsMetric; series: MetricSeries[] };
 export type VitalsSummary = { startDate: string; endDate: string; metrics: Record<VitalsMetric, MetricSummary> };
 
 function fromRow(row: VitalsObservationRow): Observation {
@@ -152,7 +153,12 @@ export function upsertImportedObservation(
       if (inserted) return { status: "imported" as const, id: inserted.id };
       throw new Error("Observation could not be imported");
     }
-    const updateValues = { ...values, note: input.note === undefined ? existing.note : input.note };
+    const updateValues = {
+      ...values,
+      timezone: existing.timezone,
+      localDate: localDateAt(observedAt, existing.timezone),
+      note: input.note === undefined ? existing.note : input.note,
+    };
     const unchanged = existing.metric === updateValues.metric
       && existing.value === updateValues.value
       && existing.unit === updateValues.unit
@@ -190,11 +196,14 @@ export function getObservations(db: FootonDb, userId: string, range: Observation
     .map(fromRow);
 }
 
-export function getLatestObservation(db: FootonDb, userId: string, metric: VitalsMetric): Observation | undefined {
-  const row = db.select().from(vitalsObservations).where(and(
+export function getLatestObservation(db: FootonDb, userId: string, metric: VitalsMetric, source?: string): Observation | undefined {
+  const conditions = [
     eq(vitalsObservations.userId, userId),
     eq(vitalsObservations.metric, metric),
-  )).orderBy(desc(vitalsObservations.observedAt), desc(vitalsObservations.id)).limit(1).get();
+  ];
+  if (source) conditions.push(eq(vitalsObservations.source, source));
+  const row = db.select().from(vitalsObservations).where(and(...conditions))
+    .orderBy(desc(vitalsObservations.observedAt), desc(vitalsObservations.id)).limit(1).get();
   return row ? fromRow(row) : undefined;
 }
 
@@ -250,21 +259,41 @@ export function summarizeVitals(db: FootonDb, userId: string, range: DateRange):
   const rows = getObservations(db, userId, normalizedRange);
   const metrics = {} as Record<VitalsMetric, MetricSummary>;
   for (const metric of VITALS_METRICS) {
-    const selected = rows.filter(row => row.metric === metric);
-    const values = selected.map(row => row.value);
-    const sampleCount = values.length;
-    const first = values.at(0) ?? null;
-    const latest = values.at(-1) ?? null;
-    metrics[metric] = {
-      metric,
-      unit: selected[0]?.unit ?? unitFor(metric),
-      sampleCount,
-      mean: sampleCount === 0 ? null : values.reduce((sum, value) => sum + value, 0) / sampleCount,
-      first,
-      latest,
-      change: sampleCount < 2 ? null : (latest ?? 0) - (first ?? 0),
-      status: sampleCount < 2 ? "insufficient_data" : "sufficient_data",
+    const groups = new Map<string, Observation[]>();
+    for (const row of rows) {
+      if (row.metric !== metric) continue;
+      const key = JSON.stringify([row.source, row.unit]);
+      const list = groups.get(key);
+      if (list) list.push(row); else groups.set(key, [row]);
+    }
+    const series = [...groups.values()].map(group => {
+      const daily = new Map<string, Observation>();
+      for (const row of group) {
+        const existing = daily.get(row.localDate);
+        if (!existing || row.observedAt > existing.observedAt || (row.observedAt === existing.observedAt && row.id.localeCompare(existing.id) < 0)) {
+          daily.set(row.localDate, row);
+        }
+      }
+      const selected = [...daily.values()].sort((a, b) => a.observedAt.localeCompare(b.observedAt) || a.id.localeCompare(b.id));
+      const values = selected.map(row => row.value);
+      const sampleCount = values.length;
+      const first = values.at(0) ?? null;
+      const latest = values.at(-1) ?? null;
+      return {
+        source: group[0].source,
+        unit: group[0].unit,
+        sampleCount,
+        mean: sampleCount === 0 ? null : values.reduce((sum, value) => sum + value, 0) / sampleCount,
+        first,
+        latest,
+        change: sampleCount < 2 ? null : (latest ?? 0) - (first ?? 0),
+        status: sampleCount < 2 ? "insufficient_data" : "sufficient_data",
+      } satisfies MetricSeries;
+    }).sort((a, b) => b.sampleCount - a.sampleCount || a.source.localeCompare(b.source) || a.unit.localeCompare(b.unit));
+    const primary = series[0] ?? {
+      source: "manual", unit: unitFor(metric), sampleCount: 0, mean: null, first: null, latest: null, change: null, status: "insufficient_data" as const,
     };
+    metrics[metric] = { metric, ...primary, series };
   }
   return { ...normalizedRange, metrics };
 }

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { closeFixtures, fixture } from "./training-fixture";
-import { recordCompletedActivity } from "../src/activities";
+import { recordCompletedActivity, summarizeTrainingRange } from "../src/activities";
 import { getActivityDetail, saveActivityDetail } from "../src/activity-details";
 import { readRunningInput, readRunningInputs, readLatestRunningInput } from "../src/training-inputs";
 import { RUNNING_TREND_WARMUP_DAYS } from "../src/index";
@@ -117,6 +117,18 @@ test("running trends use eligible moving-time pairs and preserve calendar and ro
   expect(trends.rolling[0]?.days84.distanceMeters).toBe(5500);
   expect(summarizeRunningTrends(inputs, { startDate: "2025-02-01", endDate: "2025-03-31" }, "month").buckets.map(bucket => [bucket.startDate, bucket.endDate, bucket.partialPeriod]))
     .toEqual([["2025-02-01", "2025-02-28", false], ["2025-03-01", "2025-03-31", false]]);
+});
+
+test("summary and trends exclude impossible moving time from totals and pace", () => {
+  const x = fixture();
+  addRun(x.db, x.alice, "2026-10-05T12:00:00Z", { distanceMeters: 5000, movingDurationSeconds: 1800 });
+  addRun(x.db, x.alice, "2026-10-05T13:00:00Z", { durationSeconds: 200, movingDurationSeconds: 400 });
+  const range = { startDate: "2026-10-05", endDate: "2026-10-05" };
+  const summary = summarizeTrainingRange(x.db, x.alice, range);
+  const trends = summarizeRunningTrends(readRunningInputs(x.db, x.alice, range), range, "week");
+  expect(summary.averagePaceSecondsPerKm).toBe(360);
+  expect(summary.movingSeconds).toBe(1800);
+  expect(trends.buckets[0]).toMatchObject({ movingPaceSecondsPerKm: 360, movingSeconds: 1800, runsWithMovingTime: 1, runsWithMovingPace: 1 });
 });
 
 test("trend ranges clip calendar periods, include zero-run buckets, and validate dates", () => {

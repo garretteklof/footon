@@ -39,6 +39,23 @@ test("workout structure abstains on varied mile auto-splits instead of inventing
   expect(describeWorkout(input).segments).toEqual([]);
 });
 
+test("grid guard applies to the proposed repeat span, not only the full lap list", () => {
+  const input = run("mixed-prefix", [100, 500, 1609, 1609, 1609, 1609, 1609, 1609], [40, 150, 480, 560, 480, 560, 480, 560]);
+  const result = describeWorkout(input);
+  expect(result.label).not.toBe("repeated_efforts");
+  expect(result.lapPattern).toBe("distance_grid");
+  expect(result.thresholds.repeatedEffortsMatched).toBeNull();
+});
+
+test("trimmed lap evidence retains grid facts and eligible lap counts", () => {
+  const short = run("short-grid", [100, 1000, 1000, 1000], [30, 300, 300, 300]);
+  expect(describeWorkout(short)).toMatchObject({ reason: "too_few_laps", lapPattern: "distance_grid", thresholds: { lapCountAtLeast4: false } });
+  const mismatch = run("grid-mismatch", [1000, 1000, 1000, 1000], [300, 300, 300, 300]);
+  mismatch.activity.distanceMeters = 5000;
+  mismatch.activity.movingDurationSeconds = 1500;
+  expect(describeWorkout(mismatch)).toMatchObject({ reason: "lap_coverage_mismatch", lapPattern: "distance_grid" });
+});
+
 test("workout structure identifies repeated efforts, steady running, and progression from lap evidence", () => {
   const repeated = run("repeats", [400, 200, 400, 200, 400, 200], [80, 120, 80, 120, 80, 120]);
   expect(describeWorkout(repeated).label).toBe("repeated_efforts");
@@ -130,12 +147,20 @@ test("running baseline enforces prior-window sample and date thresholds and abst
   const repeatedDays = ["2025-02-20", "2025-02-20", "2025-02-21", "2025-02-21", "2025-02-22"]
     .map((day, index) => historicalRun(`repeat-day-${index}`, day));
   expect(buildRunningBaseline(target, repeatedDays)).toMatchObject({ status: "insufficient_data", reason: "insufficient_matches", matches: 5, distinctDates: 3 });
+  const oneDayHr = ["2025-02-20", "2025-02-21", "2025-02-22", "2025-02-23", "2025-02-24"]
+    .map((day, index) => historicalRun(`hr-day-${index}`, day, 1000, 300, "garmin", null, index === 0 ? 130 : null));
+  expect(buildRunningBaseline(target, oneDayHr)).toMatchObject({
+    status: "available", activityIds: expect.any(Array), heartRateMatches: 1, heartRateDistinctDates: 1, averageHeartRateBpm: null,
+  });
+  const zeroTerrain = ["2025-02-20", "2025-02-21", "2025-02-22", "2025-02-23", "2025-02-24"]
+    .map((day, index) => historicalRun(`zero-terrain-${index}`, day, 1000, 300, "garmin", 30));
 
   const terrainTarget = historicalRun("terrain-target", "2025-03-01", 1000, 300, "garmin", 10);
   const terrainCandidates = ["2025-02-20", "2025-02-21", "2025-02-22", "2025-02-23", "2025-02-24"]
     .map((day, index) => historicalRun(`terrain-${index}`, day, 1000, 300, "garmin", 10));
   terrainCandidates.push(historicalRun("wrong-climb", "2025-02-25", 1000, 300, "garmin", 25));
   terrainCandidates.push(historicalRun("unknown-climb", "2025-02-26"));
+  expect(buildRunningBaseline(terrainTarget, zeroTerrain)).toMatchObject({ status: "insufficient_data", matches: 0, terrain: "terrain_unmatched" });
   expect(buildRunningBaseline(terrainTarget, terrainCandidates)).toMatchObject({ status: "available", matches: 5, terrain: "matched" });
 });
 
@@ -162,7 +187,7 @@ test("similarity applies inclusive distance and moving-time gates and reports an
     historicalRun("too-fast-time", "2025-02-24", 1000, 179),
     historicalRun("too-slow-time", "2025-02-23", 1000, 496),
   ];
-  expect(rankSimilarWorkouts(target, candidates).matches.map(match => match.activity.id)).toEqual(["distance-high-edge", "distance-low-edge"]);
+  expect(rankSimilarWorkouts(target, candidates).matches.map(match => match.activity.id)).toEqual(["distance-low-edge", "distance-high-edge"]);
   expect(rankSimilarWorkouts(target, []).matches).toEqual([]);
 });
 

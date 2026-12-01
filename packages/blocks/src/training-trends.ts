@@ -1,4 +1,5 @@
 import type { RunningInput } from "./training-inputs";
+import { usableMovingSeconds, paceSecondsPerKm } from "./activities";
 import { addDays, validateDate } from "./time";
 
 export type RunningTrendRange = { startDate: string; endDate: string };
@@ -115,19 +116,18 @@ function makeDaySums(rows: readonly RunningInput[]): DailySums {
       result.distanceMeters += activity.distanceMeters;
       result.runsWithDistance++;
     }
-    if (activity.movingDurationSeconds !== null) {
-      result.movingSeconds += activity.movingDurationSeconds;
+    const moving = usableMovingSeconds(activity);
+    if (moving !== null) {
+      result.movingSeconds += moving;
       result.runsWithMovingTime++;
     }
     if (activity.elevationGainMeters !== null) {
       result.elevationGainMeters += activity.elevationGainMeters;
       result.runsWithElevationGain++;
     }
-    const distanceMeters = activity.distanceMeters;
-    const movingSeconds = activity.movingDurationSeconds;
-    if (distanceMeters !== null && distanceMeters > 0 && movingSeconds !== null && movingSeconds > 0 && movingSeconds <= activity.durationSeconds) {
-      result.paceDistanceMeters += distanceMeters;
-      result.paceMovingSeconds += movingSeconds;
+    if (paceSecondsPerKm(activity) !== null) {
+      result.paceDistanceMeters += activity.distanceMeters!;
+      result.paceMovingSeconds += moving!;
       result.runsWithMovingPace++;
     }
   }

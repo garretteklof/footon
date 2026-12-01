@@ -1,4 +1,5 @@
 import type { ActivityLap } from "./activity-details";
+import { usableMovingSeconds } from "./activities";
 import type { RunningInput } from "./training-inputs";
 
 export type IntensityZone = { zone: number; lowBoundary: number; seconds: number; share: number };
@@ -71,11 +72,17 @@ export type WorkoutDescription = {
   lapCount: number;
   segments: WorkoutSegment[];
   evidence: { lapCoverageDistance: number | null; lapCoverageMovingTime: number | null; gridPresetMeters: number | null; rule: string | null; provenance: "fact" | "derived" | "inferred" };
-  thresholds: { lapCountAtLeast4: boolean; orderedAndValidLaps: boolean; distanceCoverageWithin90To110: boolean | null; movingCoverageWithin90To110: boolean | null; gridMatchRatio: number | null; repeatedEffortsMatched: boolean | null; progressionLateToEarlyRatio: number | null; progressionStrictlyIncreasing: boolean | null; weightedPaceCoefficientVariation: number | null };
+  thresholds: { lapCountAtLeast4: boolean; orderedAndValidLaps: boolean; distanceCoverageWithin90To110: boolean | null; movingCoverageWithin90To110: boolean | null; gridMatchRatio: number | null; repeatedEffortsMatched: boolean | null; progressionLateToEarlyRatio: number | null; progressionStrictlyIncreasing: boolean | null; weightedSpeedCoefficientVariation: number | null };
 };
 
 type PreparedLap = ActivityLap & { movingSeconds: number; speed: number };
 const grids = [1000, 1609.344, 500, 804.672];
+
+function gridMatch(lapRows: readonly { distanceMeters: number }[]) {
+  if (!lapRows.length) return { ratio: 0, preset: null };
+  const ratios = grids.map(grid => lapRows.filter(lap => Math.abs(lap.distanceMeters / grid - 1) <= 0.05).length / lapRows.length);
+  return { ratio: Math.max(...ratios), preset: grids.find((_grid, index) => ratios[index] >= 0.8) ?? null };
+}
 
 function median(values: number[]) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -98,6 +105,7 @@ function repeatedEfforts(laps: PreparedLap[]): WorkoutSegment[] | undefined {
   for (let start = 0; start < laps.length; start++) {
     for (let end = start + 5; end <= laps.length; end++) {
       const span = laps.slice(start, end);
+      if (gridMatch(span).preset) continue;
       const fast = span.filter((_lap, offset) => offset % 2 === 0);
       const slow = span.filter((_lap, offset) => offset % 2 === 1);
       const paired = fast.every((lap, offset) => {
@@ -126,7 +134,7 @@ function repeatedEfforts(laps: PreparedLap[]): WorkoutSegment[] | undefined {
 function base(label: WorkoutDescription["label"], lapCount: number, reason?: WorkoutDescription["reason"]): WorkoutDescription {
   return { label, ...(reason ? { reason } : {}), lapPattern: "unknown", lapCount, segments: [],
     evidence: { lapCoverageDistance: null, lapCoverageMovingTime: null, gridPresetMeters: null, rule: null, provenance: "fact" },
-    thresholds: { lapCountAtLeast4: lapCount >= 4, orderedAndValidLaps: false, distanceCoverageWithin90To110: null, movingCoverageWithin90To110: null, gridMatchRatio: null, repeatedEffortsMatched: null, progressionLateToEarlyRatio: null, progressionStrictlyIncreasing: null, weightedPaceCoefficientVariation: null } };
+    thresholds: { lapCountAtLeast4: lapCount >= 4, orderedAndValidLaps: false, distanceCoverageWithin90To110: null, movingCoverageWithin90To110: null, gridMatchRatio: null, repeatedEffortsMatched: null, progressionLateToEarlyRatio: null, progressionStrictlyIncreasing: null, weightedSpeedCoefficientVariation: null } };
 }
 
 /** Describes only supported split-level structure; all intervals remain inferences, not workout intent. */
@@ -139,41 +147,44 @@ export function describeWorkout(input: RunningInput): WorkoutDescription {
   const valid = raw.every((lap, index) => lap.index === index + 1 && lap.distanceMeters > 0 && lap.movingDurationSeconds !== undefined && lap.movingDurationSeconds > 0 && lap.movingDurationSeconds <= lap.durationSeconds + 1);
   if (!valid) return base("unknown", raw.length, "invalid_laps");
   const totalDistance = input.activity.distanceMeters;
-  const totalMoving = input.activity.movingDurationSeconds;
-  if (!(totalDistance && totalDistance > 0) || !(totalMoving && totalMoving > 0) || totalMoving > input.activity.durationSeconds) return base("unknown", raw.length, "lap_coverage_mismatch");
-  const lapDistance = raw.reduce((sum, lap) => sum + lap.distanceMeters, 0);
-  const lapMoving = raw.reduce((sum, lap) => sum + lap.movingDurationSeconds!, 0);
-  const distanceCoverage = lapDistance / totalDistance;
-  const movingCoverage = lapMoving / totalMoving;
-  const coverageThresholds = {
-    lapCountAtLeast4: true, orderedAndValidLaps: true,
-    distanceCoverageWithin90To110: distanceCoverage >= 0.9 && distanceCoverage <= 1.1,
-    movingCoverageWithin90To110: movingCoverage >= 0.9 && movingCoverage <= 1.1,
-  };
-  if (!coverageThresholds.distanceCoverageWithin90To110 || !coverageThresholds.movingCoverageWithin90To110) return {
-    ...base("unknown", raw.length, "lap_coverage_mismatch"),
-    evidence: { lapCoverageDistance: distanceCoverage, lapCoverageMovingTime: movingCoverage, gridPresetMeters: null, rule: null, provenance: "fact" },
-    thresholds: { ...base("unknown", raw.length).thresholds, ...coverageThresholds },
-  };
+  const totalMoving = usableMovingSeconds(input.activity);
   const prepared = raw.map(lap => ({ ...lap, movingSeconds: lap.movingDurationSeconds!, speed: lap.distanceMeters / lap.movingDurationSeconds! }));
   const interiors = prepared.slice(1, -1);
   const typicalDistance = median(interiors.map(lap => lap.distanceMeters));
   const firstTrim = prepared[0].distanceMeters < typicalDistance * 0.5;
   const lastTrim = prepared[prepared.length - 1].distanceMeters < typicalDistance * 0.5;
   const laps = prepared.slice(firstTrim ? 1 : 0, lastTrim ? -1 : undefined);
-  const gridLapCount = raw.length - 1;
-  const gridRatios = grids.map(grid => raw.slice(0, -1).filter(lap => Math.abs(lap.distanceMeters / grid - 1) <= 0.05).length / gridLapCount);
-  const gridMatchRatio = Math.max(...gridRatios);
-  const gridPreset = grids.find((_grid, index) => gridRatios[index] >= 0.8) ?? null;
-  if (laps.length < 4) return {
-    ...base("unknown", raw.length, "too_few_laps"), lapPattern: gridPreset ? "distance_grid" : "variable",
+  const grid = gridMatch(laps);
+  const gridPreset = grid.preset;
+  const lapPattern = gridPreset ? "distance_grid" as const : "variable" as const;
+  if (!(totalDistance && totalDistance > 0) || totalMoving === null) return {
+    ...base("unknown", raw.length, "lap_coverage_mismatch"), lapPattern,
+    evidence: { lapCoverageDistance: null, lapCoverageMovingTime: null, gridPresetMeters: gridPreset, rule: null, provenance: "fact" },
+    thresholds: { ...base("unknown", raw.length).thresholds, lapCountAtLeast4: laps.length >= 4, orderedAndValidLaps: true, gridMatchRatio: grid.ratio },
+  };
+  const lapDistance = raw.reduce((sum, lap) => sum + lap.distanceMeters, 0);
+  const lapMoving = raw.reduce((sum, lap) => sum + lap.movingDurationSeconds!, 0);
+  const distanceCoverage = lapDistance / totalDistance;
+  const movingCoverage = lapMoving / totalMoving;
+  const coverageThresholds = {
+    lapCountAtLeast4: laps.length >= 4, orderedAndValidLaps: true,
+    distanceCoverageWithin90To110: distanceCoverage >= 0.9 && distanceCoverage <= 1.1,
+    movingCoverageWithin90To110: movingCoverage >= 0.9 && movingCoverage <= 1.1,
+  };
+  if (!coverageThresholds.distanceCoverageWithin90To110 || !coverageThresholds.movingCoverageWithin90To110) return {
+    ...base("unknown", raw.length, "lap_coverage_mismatch"), lapPattern,
     evidence: { lapCoverageDistance: distanceCoverage, lapCoverageMovingTime: movingCoverage, gridPresetMeters: gridPreset, rule: null, provenance: "fact" },
-    thresholds: { ...base("unknown", raw.length).thresholds, ...coverageThresholds, gridMatchRatio },
+    thresholds: { ...base("unknown", raw.length).thresholds, ...coverageThresholds, gridMatchRatio: grid.ratio },
+  };
+  if (laps.length < 4) return {
+    ...base("unknown", raw.length, "too_few_laps"), lapPattern,
+    evidence: { lapCoverageDistance: distanceCoverage, lapCoverageMovingTime: movingCoverage, gridPresetMeters: gridPreset, rule: null, provenance: "fact" },
+    thresholds: { ...base("unknown", raw.length).thresholds, ...coverageThresholds, gridMatchRatio: grid.ratio },
   };
   const totalTime = laps.reduce((sum, lap) => sum + lap.movingSeconds, 0);
   const mean = laps.reduce((sum, lap) => sum + lap.speed * lap.movingSeconds, 0) / totalTime;
   const sd = Math.sqrt(laps.reduce((sum, lap) => sum + lap.movingSeconds * (lap.speed - mean) ** 2, 0) / totalTime);
-  const weightedPaceCoefficientVariation = sd / mean;
+  const weightedSpeedCoefficientVariation = sd / mean;
   const third = Math.floor(laps.length / 3);
   const early = laps.slice(0, third); const middle = laps.slice(third, laps.length - third); const late = laps.slice(laps.length - third);
   const progressionStrictlyIncreasing = early.length > 0 && middle.length > 0 && late.length > 0 && speed(early) < speed(middle) && speed(middle) < speed(late);
@@ -182,14 +193,14 @@ export function describeWorkout(input: RunningInput): WorkoutDescription {
   let label: WorkoutDescription["label"] = "variable";
   let rule: string | null = null;
   let segments: WorkoutSegment[] = [];
-  const repeats = gridPreset ? undefined : repeatedEfforts(laps);
+  const repeats = repeatedEfforts(laps);
   if (repeats) { label = "repeated_efforts"; rule = "repeated_efforts"; segments = repeats; }
   else if (progressionMatched) {
     label = "progression"; rule = "progression"; segments = [segment(laps, 0, third, "early"), segment(laps, third, laps.length - third, "middle"), segment(laps, laps.length - third, laps.length, "late")];
-  } else if (weightedPaceCoefficientVariation <= 0.06) {
+  } else if (weightedSpeedCoefficientVariation <= 0.06) {
     label = "steady"; rule = "steady"; segments = [segment(laps, 0, laps.length, "steady")];
   }
-  return { label, lapPattern: gridPreset ? "distance_grid" : "variable", lapCount: raw.length, segments,
+  return { label, lapPattern, lapCount: raw.length, segments,
     evidence: { lapCoverageDistance: distanceCoverage, lapCoverageMovingTime: movingCoverage, gridPresetMeters: gridPreset, rule, provenance: rule ? "inferred" : "derived" },
-    thresholds: { ...coverageThresholds, gridMatchRatio, repeatedEffortsMatched: repeats !== undefined, progressionLateToEarlyRatio, progressionStrictlyIncreasing, weightedPaceCoefficientVariation } };
+    thresholds: { ...coverageThresholds, gridMatchRatio: grid.ratio, repeatedEffortsMatched: gridPreset ? null : repeats !== undefined, progressionLateToEarlyRatio, progressionStrictlyIncreasing, weightedSpeedCoefficientVariation } };
 }

@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Athlete } from "@footon/storage";
 import type { ActivityDetail, CompletedActivity } from "@footon/blocks";
+import { usableMovingSeconds } from "@footon/blocks";
 import type { GarminCapability, SimilarWorkoutsResult, SyncStatus, TrainingTrends, WorkoutAnalysisResult, WorkoutComparisonResult } from "@footon/app";
 import type { SyncReport } from "@footon/sync";
 import type { AthleteContext } from "./athlete-context";
@@ -83,9 +84,12 @@ const sample: Record<string, string> = {
   date: "2026-05-10", description: "'Finish a 10K'", index: "1", sender: "+15551230000", query: "oats", "fdc-id": "123", grams: "40",
   entry: "RECORD_ID",
 };
+const ACTIVITY_ID = "00000000-0000-4000-8000-000000000000";
 const additions: Record<string, string> = { "athlete edit": "--name 'Alex Runner'", "food edit": "--grams 40", "vitals edit": "--value 3", "sync backfill": "--from 2026-01-05 --to 2026-01-11", "sync schedule": "--incremental-minutes 60" };
 function leafExample(command: Command) {
-  const args = command.fields.flatMap(f => f.name === "yes" ? ["--yes"] : f.required ? [`--${f.name} ${sample[f.name] ?? f.choices?.[0] ?? "VALUE"}`] : []);
+  const args = command.fields.flatMap(f => f.name === "yes" ? ["--yes"] : f.required
+    ? [`--${f.name} ${(f.name === "id" || f.name === "against") && command.name.startsWith("training ") ? ACTIVITY_ID : sample[f.name] ?? f.choices?.[0] ?? "VALUE"}`]
+    : []);
   if (command.argument) args.unshift(sample[command.argument.name] ?? "VALUE");
   if (additions[command.name]) args.push(additions[command.name]);
   return [`footon ${command.name}`, ...args].join(" ");
@@ -181,11 +185,11 @@ function activityTable(rows: ActivityRow[], columns: number, units: "metric" | "
   const header = ["Date", "Activity", "Distance", "Moving", "Pace", "HR"];
   if (!rows.length) return block("No activities", columns);
   const cells = rows.map(row => {
-    const moving = row.movingDurationSeconds ?? row.durationSeconds;
+    const moving = usableMovingSeconds(row) ?? row.durationSeconds;
     const rowPace = row.distanceMeters && row.distanceMeters > 0 && moving > 0 ? moving / (row.distanceMeters / 1000) : null;
     return [
       row.localDate,
-      row.name ?? titleCase(row.activityType),
+      plainText(row.name ?? titleCase(row.activityType)),
       distance(row.distanceMeters, units),
       duration(moving),
       rowPace === null ? "–" : pace(rowPace, units),
@@ -322,7 +326,7 @@ function windSpeed(kph: number, units: "metric" | "imperial") {
   return units === "imperial" ? `${Math.round(kph * KPH_TO_MPH)} mph` : `${Math.round(kph)} kph`;
 }
 
-type ActivityDetailResult = { activity: CompletedActivity; detail: ActivityDetail | null };
+type ActivityDetailResult = { activity: Omit<CompletedActivity, "userId">; detail: ActivityDetail | null };
 
 function lapTable(laps: ActivityDetail["laps"], columns: number, units: "metric" | "imperial") {
   if (!laps.length) return block("No laps stored", columns);
@@ -345,8 +349,9 @@ function lapTable(laps: ActivityDetail["laps"], columns: number, units: "metric"
 }
 
 function detailBody(result: unknown, columns: number, units: "metric" | "imperial") {
+  if (result === null) return block("Not recorded for this athlete.", columns);
   const { activity, detail } = result as ActivityDetailResult;
-  const moving = activity.movingDurationSeconds ?? activity.durationSeconds;
+  const moving = usableMovingSeconds(activity) ?? activity.durationSeconds;
   const activityPace = activity.distanceMeters && moving > 0 ? moving / (activity.distanceMeters / 1000) : null;
   const heading = [activity.localDate, activity.name ?? titleCase(activity.activityType), activity.activityType].join(" · ");
   const summary = [
@@ -515,7 +520,23 @@ export function resultBody(command: Command, result: unknown, columns: number, o
   if (command.name === "sync metrics") return metricsBody(result, columns);
   if (command.name === "sync backfill") return historyBody(result as SyncReport, columns);
   if (command.name === "sync import") return syncBody(result as SyncReport & { enrichment?: EnrichmentResult }, columns);
+  if (command.name === "sync coverage") return coverageBody(result as Record<string, CoverageView>, columns);
   return dataLines(result, columns).join("\n");
+}
+
+type CoverageView = {
+  covered: boolean;
+  status: string;
+  lastAttemptAt: string | null;
+  uncovered: { startDate: string; endDate: string }[];
+};
+
+function coverageBody(result: Record<string, CoverageView>, columns: number) {
+  const lines = Object.entries(result).map(([dataset, item]) => {
+    const gaps = item.uncovered.map(gap => `${gap.startDate} to ${gap.endDate}`).join(", ");
+    return `${dataset}: ${item.covered ? "covered" : `${item.uncovered.length} gap(s)`} · ${item.status} · last attempt ${item.lastAttemptAt ?? "never"}${gaps ? ` · uncovered ${gaps}` : ""}`;
+  });
+  return lines.map(line => block(line, columns)).join("\n");
 }
 
 function historyBody(report: SyncReport, columns: number) {

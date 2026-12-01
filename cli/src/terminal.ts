@@ -100,8 +100,9 @@ async function pickIfNeeded(flags: Flags) {
   return resolved;
 }
 
-function contactsProvider(command: Command) {
-  return /^(training plan|food (search|log)|sync (import|backfill|enrich|metrics|run-due)|integrations (garmin (bind|probe|check)|fdc check|final-surge check))$/.test(command.name);
+function contactsProvider(command: Command, flags: Flags = {}) {
+  return /^(training plan|food (search|log)|sync (import|backfill|enrich|metrics|run-due)|integrations (garmin (auth|bind|probe|check)|fdc check|final-surge check))$/.test(command.name)
+    || (command.name === "food edit" && flags["fdc-id"] !== undefined);
 }
 
 async function interactiveCommand(command: Command) {
@@ -138,7 +139,7 @@ async function interactiveCommand(command: Command) {
     }
   }
   if (command.name === "athlete edit" && flags.name === undefined && flags.timezone === undefined && flags.background === undefined && flags.preferences === undefined) return;
-  const remote = contactsProvider(command);
+  const remote = contactsProvider(command, flags);
   const progress = remote ? ui.spinner() : undefined;
   progress?.start("Contacting provider");
   try {
@@ -239,7 +240,7 @@ export async function main(argv: string[]) {
       request.values.method = take(await selectGarminMethod());
     }
     let selected: AthleteContext | undefined;
-    const spinner = !json && tty() && contactsProvider(request.command) ? ui.spinner() : undefined;
+    const spinner = !json && tty() && contactsProvider(request.command, request.values) ? ui.spinner() : undefined;
     spinner?.start("Contacting provider");
     let result: unknown;
     try {

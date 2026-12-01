@@ -342,7 +342,30 @@ export function getIncrementalRange(db: FootonDb, userId: string, today: string,
 export async function runGarminIncrementalSync(options: Omit<SyncRequest, "range"> & { today?: string; lookbackDays?: number; overlapDays?: number }) {
   const today = options.today ?? localDateAt(options.now ?? new Date(), options.user.timezone);
   const range = getIncrementalRange(options.db, options.user.id, today, options.lookbackDays, options.overlapDays);
-  return runGarminSync({ ...options, range });
+  let combined: SyncReport | undefined;
+  for (const window of chunkDateRange(range)) {
+    const report = await runGarminSync({ ...options, range: window });
+    if (!combined) { combined = report; continue; }
+    for (const dataset of SYNC_DATASETS) {
+      for (const key of Object.keys(report.datasets[dataset]) as (keyof SyncCounts)[]) {
+        combined.datasets[dataset][key] += report.datasets[dataset][key];
+      }
+    }
+    combined.issues.push(...report.issues);
+    combined.stop ??= report.stop;
+    if (report.stop) break;
+  }
+  if (!combined) throw new Error("Incremental sync produced no windows");
+  combined.range = range;
+  for (const dataset of SYNC_DATASETS) {
+    const counts = combined.datasets[dataset];
+    const stored = counts.imported + counts.updated + counts.unchanged;
+    combined.outcomes[dataset] = counts.failed ? stored ? "partial" : "failed" : stored ? "complete" : "empty";
+  }
+  for (const key of Object.keys(combined.totals) as (keyof SyncCounts)[]) {
+    combined.totals[key] = SYNC_DATASETS.reduce((sum, dataset) => sum + combined.datasets[dataset][key], 0);
+  }
+  return combined;
 }
 
 const DEFAULT_HISTORY_DAYS = 3650;

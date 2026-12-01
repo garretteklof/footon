@@ -89,6 +89,21 @@ export function completedActivityFromRow(row: typeof completedActivities.$inferS
   return fromRow(row);
 }
 
+type ActivityTiming = Pick<CompletedActivity, "durationSeconds" | "movingDurationSeconds">;
+type ActivityPace = ActivityTiming & Pick<CompletedActivity, "distanceMeters">;
+
+/** Moving time is usable only when positive and no longer than elapsed time. */
+export function usableMovingSeconds(activity: ActivityTiming): number | null {
+  const moving = activity.movingDurationSeconds;
+  return moving !== null && moving > 0 && moving <= activity.durationSeconds ? moving : null;
+}
+
+export function paceSecondsPerKm(activity: ActivityPace): number | null {
+  const distance = activity.distanceMeters;
+  const moving = usableMovingSeconds(activity);
+  return distance !== null && distance > 0 && moving !== null ? 1000 * moving / distance : null;
+}
+
 export function getCompletedActivity(db: FootonDb, userId: string, activityId: string): CompletedActivity | undefined {
   const row = db.select().from(completedActivities).where(and(
     eq(completedActivities.id, activityId),
@@ -187,7 +202,12 @@ export function upsertImportedActivity(
       if (inserted) return { status: "imported" as const, id: inserted.id };
       throw new Error("Activity could not be imported");
     }
-    const updateValues = { ...values, note: input.note === undefined ? existing.note : input.note };
+    const updateValues = {
+      ...values,
+      timezone: existing.timezone,
+      localDate: localDateAt(Date.parse(startedAt), existing.timezone),
+      note: input.note === undefined ? existing.note : input.note,
+    };
     const fields: (keyof typeof values)[] = [
       "activityType", "startedAt", "localDate", "timezone", "durationSeconds",
       "movingDurationSeconds", "distanceMeters", "elevationGainMeters",
@@ -244,7 +264,7 @@ export function summarizeTrainingWeek(db: FootonDb, userId: string, timezone: st
   const endDate = addDays(startDate, 6);
   const runs = getCompletedActivities(db, userId, { startDate, endDate, activityType: "run" });
   const distances = runs.flatMap(row => row.distanceMeters === null ? [] : [row.distanceMeters]);
-  const movingTimes = runs.flatMap(row => row.movingDurationSeconds === null ? [] : [row.movingDurationSeconds]);
+  const movingTimes = runs.flatMap(row => { const moving = usableMovingSeconds(row); return moving === null ? [] : [moving]; });
   return {
     startDate, endDate, timezone,
     runs: runs.length,
@@ -271,11 +291,12 @@ export function summarizeTrainingRange(db: FootonDb, userId: string, range: Comp
     byType[row.activityType]++;
     activeDays.add(row.localDate);
     elapsedSeconds += row.durationSeconds;
-    if (row.movingDurationSeconds !== null) { movingSeconds += row.movingDurationSeconds; activitiesWithMovingTime++; }
+    const moving = usableMovingSeconds(row);
+    if (moving !== null) { movingSeconds += moving; activitiesWithMovingTime++; }
     if (row.distanceMeters !== null) { distanceMeters += row.distanceMeters; activitiesWithDistance++; }
-    if (row.movingDurationSeconds !== null && row.distanceMeters !== null) {
-      pacedSeconds += row.movingDurationSeconds;
-      pacedMeters += row.distanceMeters;
+    if (paceSecondsPerKm(row) !== null) {
+      pacedSeconds += moving!;
+      pacedMeters += row.distanceMeters!;
     }
     if (row.elevationGainMeters !== null) elevationGainMeters += row.elevationGainMeters;
     if (row.averageHeartRateBpm !== null) { heartRateSum += row.averageHeartRateBpm; heartRateCount++; }

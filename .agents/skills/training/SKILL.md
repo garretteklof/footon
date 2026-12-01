@@ -77,7 +77,9 @@ When training data is unavailable, explain that it could not be retrieved. Do no
 
 For a weekly review, call `get_weekly_training_summary` with a local date in the week. Use its totals and known-value counts. Use `get_completed_activities` for individual runs; narrow the date range if the result is truncated. For goal-specific advice, read `get_athlete_profile` for goals, PRs, preferences, and target races. A missing profile means these details are unrecorded, not that the athlete has no goals.
 
-Read `garminSync.activities.uncovered` alongside the latest window status and timestamp. An empty successful query, a failed or unattempted window, and a week with no recorded runs are different facts. Do not infer rest from missing dates, or completeness from a successful query. Keep manually logged runs in view. Compare plans and actuals descriptively; there is no workout matching or lap-level analysis in these tools.
+Read `garmin.uncovered` and `garmin.covered` alongside the latest window status and timestamp. An empty successful query, a failed or unattempted window, and a week with no recorded runs are different facts. Do not infer rest from missing dates, or completeness from a successful query. Keep manually logged runs in view.
+
+Use the activity-ID chain when investigation is warranted: `get_activity_detail` for raw laps, zones, and weather; `analyze_workout` for split structure; `find_similar_workouts` for prior comparable runs; `compare_workouts` for an explicit signed comparison. These are descriptive tools, not workout matching. There is no automatic link from a planned session to a completed run, and split labels are constrained inferences, not intent. Stop when samples, coverage, or comparable detail are insufficient; do not invent a missing session, pace prescription, or readiness score.
 
 When supported by actual records, evaluate:
 
@@ -89,7 +91,7 @@ When supported by actual records, evaluate:
 - Changes in training load.
 - Race-specific preparation.
 
-Distinguish observations from interpretation. Identify missing data and avoid unsupported fitness, fatigue, or readiness scores.
+Distinguish observations from interpretation. Identify missing data and avoid unsupported fitness, fatigue, or readiness scores. Treat a baseline as prior comparable runs, not proof of fitness change, and keep manual and device measurements separate.
 
 Respect existing coaching plans. When recommending changes, clearly distinguish suggestions from prescribed workouts.
 

@@ -38,10 +38,12 @@ export function getSyncFreshness(db: FootonDb, userId: string, provider: string,
   const windows = getSyncWindows(db, userId, provider, dataset, range);
   windows.sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt) || b.id - a.id);
   const latest = windows[0];
+  const uncovered = getUncoveredSyncRanges(windows, range);
   return {
     status: latest?.status ?? "unattempted",
+    covered: uncovered.length === 0,
     lastAttemptAt: windows.find(window => window.status !== "unattempted")?.attemptedAt ?? null,
     latestWindow: latest ? { startDate: latest.startDate, endDate: latest.endDate } : null,
-    uncovered: getUncoveredSyncRanges(windows, range),
+    uncovered,
   };
 }

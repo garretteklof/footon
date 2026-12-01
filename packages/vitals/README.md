@@ -53,10 +53,10 @@ Use `updateManualObservation` and `deleteManualObservation` only for manual reco
 ## Retrieval and summaries
 
 - `getObservations(db, userId, { startDate, endDate, metric? })` returns observations for an inclusive local-date range.
-- `getLatestObservation(db, userId, metric)` returns the newest record for one metric.
-- `summarizeVitals(db, userId, { startDate, endDate })` returns a sample count, mean, first value, latest value, and first-to-latest change for each metric.
+- `getLatestObservation(db, userId, metric, source?)` returns the newest record for one metric, optionally restricted to one source.
+- `summarizeVitals(db, userId, { startDate, endDate })` returns one series per source with sample days, mean, first value, latest value, and first-to-latest change. It uses the latest reading per source and local day and does not pool sources.
 
-A summary marks a metric `sufficient_data` only when it has at least two observations in the selected range. It marks other results `insufficient_data`. It does not calculate a readiness score or diagnose a condition. A short-term weight change does not represent body-fat change.
+A summary marks a series `sufficient_data` only when it has at least two sample days in the selected range. It marks other results `insufficient_data`. The top-level summary fields describe the largest source series; the `series` array keeps every source separate. The summary does not calculate a readiness score or diagnose a condition. A short-term weight change does not represent body-fat change.
 
 ## Storage and provider imports
 

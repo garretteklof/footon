@@ -74,7 +74,7 @@ test("full MCP resolves only trusted senders and enforces per-user nutrition own
   try {
     const tools = (await h.rpc("tools/list", {})).tools.map((tool: any) => tool.name);
     expect((await import("node:fs")).statSync(h.configPath).mode & 0o777).toBe(0o600);
-    expect(tools.sort()).toEqual(["search_foods", "get_food_nutrients", "log_food", "update_entry", "delete_entry", "daily_nutrition_summary", "getWeeklyTrainingPlan", "getUpcomingWorkouts", "getWorkoutForDate", "refreshTrainingPlan", "record_observation", "get_observations", "get_vitals_summary", "get_athlete_profile", "get_completed_activities", "get_weekly_training_summary", "get_activity_detail", "get_training_metrics", "get_training_trends", "analyze_workout", "find_similar_workouts", "compare_workouts"].sort());
+    expect(tools.sort()).toEqual(["search_foods", "get_food_nutrients", "log_food", "update_entry", "delete_entry", "daily_nutrition_summary", "get_weekly_training_plan", "get_upcoming_workouts", "get_workout_for_date", "refresh_training_plan", "record_observation", "get_observations", "get_vitals_summary", "get_athlete_profile", "get_completed_activities", "get_weekly_training_summary", "get_activity_detail", "get_training_metrics", "get_training_trends", "analyze_workout", "find_similar_workouts", "compare_workouts"].sort());
     const storage = openStorage(h.databasePath), entryId = crypto.randomUUID();
     storage.sqlite.query("INSERT INTO food_logs VALUES (?,?,?,?,?,?,?)").run(entryId, "alex", 9, "Apple", 100, "2026-10-20T15:00:00.000Z", JSON.stringify({ caloriesKcal: 100, proteinG: 5, carbohydratesG: 20, fatG: 1, fiberG: 3, sodiumMg: 0 }));
     storage.close();
@@ -82,8 +82,11 @@ test("full MCP resolves only trusted senders and enforces per-user nutrition own
     expect(value(await h.call("daily_nutrition_summary", { date: "2026-10-20" }, "+15559876543"))).toMatchObject({ timezone: "America/Los_Angeles", totals: { entry_count: 0 }, entries: [] });
     expect((await h.call("daily_nutrition_summary", { date: "2026-10-20" })).isError).toBe(true);
     expect((await h.call("daily_nutrition_summary", { date: "2026-10-20", userId: "alex" }, "+15559876543")).isError).toBe(true);
-    expect(value(await h.call("delete_entry", { entryId }, "+15559876543"))).toMatchObject({ success: false, error: { code: "forbidden" } });
-    expect(value(await h.call("delete_entry", { entryId }, "+15551234567"))).toMatchObject({ success: true });
+    expect((await h.call("delete_entry", { entryId }, "+15559876543")).isError).toBe(true);
+    const deleted = value(await h.call("delete_entry", { entryId }, "+15551234567"));
+    expect(deleted).toMatchObject({ success: true });
+    expect(deleted.entry).not.toHaveProperty("userId");
+    expect((await h.call("delete_entry", { entryId }, "+15551234567")).isError).toBe(true);
     expect((await h.call("daily_nutrition_summary", { date: "2026-10-20" }, "+15550000000")).isError).toBe(true);
     const verified = openStorage(h.databasePath);
     expect(verified.sqlite.query("SELECT count(*) AS count FROM users").get()).toEqual({ count: 2 });
@@ -106,9 +109,9 @@ test("training results are resolved and scoped to the trusted sender", async () 
     try { return JSON.parse(result.content[0].text); }
     catch { throw new Error(result.content[0].text); }
   };
-    expect(value(await h.call("getWeeklyTrainingPlan", {}, "+15551234567")).workouts[0].name).toBe("Alex private plan");
-    expect(value(await h.call("getWeeklyTrainingPlan", {}, "+15559876543")).workouts[0].name).toBe("Sam private plan");
-    expect((await h.call("getWeeklyTrainingPlan", { userId: "alex" }, "+15559876543")).isError).toBe(true);
+    expect(value(await h.call("get_weekly_training_plan", {}, "+15551234567")).workouts[0].name).toBe("Alex private plan");
+    expect(value(await h.call("get_weekly_training_plan", {}, "+15559876543")).workouts[0].name).toBe("Sam private plan");
+    expect((await h.call("get_weekly_training_plan", { userId: "alex" }, "+15559876543")).isError).toBe(true);
   } finally { await h.close(); }
 }, 10000);
 
@@ -125,8 +128,13 @@ test("Vitals tools record only manual observations and keep each trusted user's 
     expect(value(recorded)).toMatchObject({ metric: "body_weight", value: 68, unit: "kg", source: "manual", localDate: "2026-10-20" });
     expect(value(recorded)).not.toHaveProperty("userId");
     const aliceRows = value(await h.call("get_observations", { startDate: "2026-10-20", endDate: "2026-10-20" }, "+15551234567"));
-    expect(aliceRows).toHaveLength(1);
-    expect(value(await h.call("get_observations", { startDate: "2026-10-20", endDate: "2026-10-20" }, "+15559876543"))).toEqual([]);
+    expect(aliceRows.observations).toHaveLength(1);
+    expect(aliceRows.truncated).toBe(false);
+    expect(value(await h.call("get_observations", { startDate: "2026-10-20", endDate: "2026-10-20" }, "+15559876543"))).toMatchObject({ observations: [], truncated: false });
+    await h.call("record_observation", { metric: "body_weight", value: 67, unit: "kg", observedAt: "2026-10-21T15:00:00Z" }, "+15551234567");
+    const capped = value(await h.call("get_observations", { startDate: "2026-10-20", endDate: "2026-10-21", limit: 1 }, "+15551234567"));
+    expect(capped.truncated).toBe(true);
+    expect(capped.observations).toHaveLength(1);
     expect(value(await h.call("get_vitals_summary", { startDate: "2026-10-20", endDate: "2026-10-20" }, "+15551234567")).metrics.body_weight)
       .toMatchObject({ sampleCount: 1, mean: 68, status: "insufficient_data" });
     expect((await h.call("record_observation", {
@@ -134,6 +142,9 @@ test("Vitals tools record only manual observations and keep each trusted user's 
     }, "+15551234567")).isError).toBe(true);
     expect((await h.call("record_observation", {
       metric: "body_weight", value: 68, unit: "lb",
+    }, "+15551234567")).isError).toBe(true);
+    expect((await h.call("record_observation", {
+      metric: "training_readiness", value: 88, unit: "score_0_100",
     }, "+15551234567")).isError).toBe(true);
     expect((await h.call("get_observations", { startDate: "2026-10-20", endDate: "2026-10-20" })).isError).toBe(true);
     expect((await h.call("get_vitals_summary", { startDate: "2026-10-20", endDate: "2026-10-20" }, "+15550000000")).isError).toBe(true);
@@ -173,7 +184,7 @@ test("training evidence is bounded, deterministic, and scoped to the trusted sen
     expect((await h.call("get_weekly_training_summary", { weekOf: "2026-10-20" })).isError).toBe(true);
     const week = value(await h.call("get_weekly_training_summary", { weekOf: "2026-10-20" }, alex));
     expect(week).toMatchObject({ ...range, runs: 2, runDays: 2, elapsedSeconds: 3000, knownDistanceMeters: 4000, runsWithDistance: 1 });
-    expect(week.garminSync.activities).toMatchObject({ status: "unattempted", uncovered: [range] });
+    expect(week.garmin).toMatchObject({ status: "unattempted", covered: false, uncovered: [range] });
 
     // The CLI training-week command must report the same evidence from the same database.
     const cli = Bun.spawnSync([process.execPath, "--no-env-file", fileURLToPath(new URL("../../cli/src/index.ts", import.meta.url)),
@@ -182,11 +193,11 @@ test("training evidence is bounded, deterministic, and scoped to the trusted sen
       stdin: "ignore", stdout: "pipe", stderr: "pipe",
     });
     expect(cli.stderr.toString(), cli.stdout.toString()).toBe("");
-    const { garminSync, ...mcpWeek } = week;
+    const { garmin, ...mcpWeek } = week;
     const cliResult: unknown = JSON.parse(cli.stdout.toString());
-    const { garmin, ...cliWeek } = cliResult as Record<string, unknown>;
+    const { garmin: cliGarmin, ...cliWeek } = cliResult as Record<string, unknown>;
     expect(cliWeek).toEqual(mcpWeek);
-    expect(garmin).toEqual(garminSync.activities);
+    expect(cliGarmin).toEqual(garmin);
   } finally { await h.close(); }
 }, 10000);
 
@@ -223,6 +234,8 @@ test("activity detail and training metrics stay bounded and sender-scoped", asyn
       .run(id, JSON.stringify([{ index: 1, distanceMeters: 1000, durationSeconds: 300 }]), JSON.stringify({ heartRate: [{ zone: 1, seconds: 600 }], power: [] }), null, "2026-11-29T16:00:00.000Z");
     storage.sqlite.query("INSERT INTO vitals_observations (id,user_id,metric,value_num,unit,observed_at,local_date,timezone,source,source_key,note) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
       .run(crypto.randomUUID(), "alex", "vo2max", 65.6, "ml/kg/min", "2026-11-29T18:00:00.000Z", "2026-11-29", "America/Chicago", "garmin", "garmin:vo2max:2026-11-29", null);
+    storage.sqlite.query("INSERT INTO vitals_observations (id,user_id,metric,value_num,unit,observed_at,local_date,timezone,source,source_key,note) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run(crypto.randomUUID(), "alex", "training_readiness", 88, "score_0_100", "2026-11-30T18:00:00.000Z", "2026-11-30", "America/Chicago", "manual", null, null);
     storage.close();
 
     const alex = senders.get("alex");

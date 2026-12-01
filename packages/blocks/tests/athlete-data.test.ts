@@ -73,6 +73,18 @@ test("imported activities distinguish inserts, unchanged repeats, and provider r
   expect(() => upsertImportedActivity(x.db, x.alice, "UTC", { ...input, source: "manual" })).toThrow();
 });
 
+test("reimporting an existing source key preserves its original event timezone and local date", () => {
+  const x = fixture();
+  const input = {
+    activityType: "run" as const, startedAt: "2026-10-05T01:00:00Z", durationSeconds: 1800,
+    distanceMeters: 5000, source: "garmin", sourceKey: "week-boundary",
+  };
+  const first = upsertImportedActivity(x.db, x.alice, "UTC", input);
+  const movedProfile = upsertImportedActivity(x.db, x.alice, "America/Los_Angeles", input);
+  expect(first.record).toMatchObject({ localDate: "2026-10-05", timezone: "UTC" });
+  expect(movedProfile).toMatchObject({ status: "unchanged", record: { localDate: "2026-10-05", timezone: "UTC" } });
+});
+
 test("completed activities normalize local dates, deduplicate imports, and isolate users", () => {
   const x = fixture();
   const beforeDst = recordCompletedActivity(x.db, x.alice, "America/Los_Angeles", {
@@ -100,6 +112,19 @@ test("completed activities normalize local dates, deduplicate imports, and isola
     activityType: "run", startedAt: "2026-03-08T08:30:00", durationSeconds: 60,
   })).toThrow();
   expect(x.sqlite.query("SELECT count(*) AS count FROM completed_activities").get()).toEqual({ count: 2 });
+});
+
+test("enrichment queue skips newer manual activities that cannot be fetched", () => {
+  const x = fixture();
+  const garmin = recordCompletedActivity(x.db, x.alice, "UTC", {
+    activityType: "run", startedAt: "2026-10-19T15:00:00Z", durationSeconds: 1800,
+    source: "garmin", sourceKey: "garmin:activity:older",
+  });
+  recordCompletedActivity(x.db, x.alice, "UTC", {
+    activityType: "run", startedAt: "2026-10-20T15:00:00Z", durationSeconds: 1800,
+  });
+  expect(getActivitiesAwaitingDetail(x.db, x.alice, 1).map(row => row.id)).toEqual([garmin.id]);
+  expect(countActivitiesAwaitingDetail(x.db, x.alice)).toBe(1);
 });
 
 test("profile defaults and activity records remain distinct from planned workouts", () => {
@@ -143,6 +168,7 @@ test("Garmin activity detail is stored per activity, isolated per user, and queu
   const x = fixture();
   const activity = recordCompletedActivity(x.db, x.alice, "America/Los_Angeles", {
     activityType: "run", startedAt: "2026-10-20T15:00:00Z", durationSeconds: 3600, distanceMeters: 10000,
+    source: "garmin", sourceKey: "garmin:activity:queue-1",
   });
   recordCompletedActivity(x.db, x.bob, "UTC", { activityType: "run", startedAt: "2026-10-21T15:00:00Z", durationSeconds: 1800 });
 

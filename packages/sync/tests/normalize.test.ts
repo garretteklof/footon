@@ -5,6 +5,7 @@ import {
   normalizeHrvRange,
   normalizeRestingHeartRate,
   normalizeSleepDaily,
+  normalizeTrainingReadiness,
   normalizeWeightRange,
 } from "../src/normalize";
 
@@ -75,6 +76,13 @@ test("weight measurements convert grams to kilograms and use stable Garmin sampl
     metric: "body_weight", value: 72.5, unit: "kg", observedAt: "2026-10-20T14:10:00.000Z",
     sourceKey: "garmin:weight:1234",
   });
+});
+
+test("training readiness never relabels a different calendar date", () => {
+  expect(normalizeTrainingReadiness([{ calendarDate: "2026-10-04", score: 25 }], "2026-10-05", "UTC"))
+    .toMatchObject({ status: "skipped", reason: "Training readiness date does not match the requested date", reference: "readiness:2026-10-05" });
+  expect(normalizeTrainingReadiness([{ calendarDate: "2026-10-05", score: 25 }], "2026-10-05", "UTC"))
+    .toMatchObject({ status: "ready", value: { value: 25, sourceKey: "garmin:readiness:2026-10-05" } });
 });
 
 test("missing values are skipped and malformed non-null values fail closed", () => {

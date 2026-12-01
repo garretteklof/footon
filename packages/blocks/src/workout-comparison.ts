@@ -1,4 +1,5 @@
 import { describeWorkout, type WorkoutDescription } from "./workout-analysis";
+import { usableMovingSeconds, paceSecondsPerKm } from "./activities";
 import type { RunningInput } from "./training-inputs";
 import type { ActivityZones } from "./activity-details";
 import { addDays } from "./time";
@@ -7,8 +8,8 @@ type NumericSummary = { median: number; lowerQuartile: number; upperQuartile: nu
 export type RunningPaceSummary = { medianSecondsPerKm: number; lowerQuartileSecondsPerKm: number; upperQuartileSecondsPerKm: number; deltaSecondsPerKm: number | null };
 export type RunningHeartRateSummary = { medianBpm: number; lowerQuartileBpm: number; upperQuartileBpm: number; deltaBpm: number | null };
 export type RunningBaseline =
-  | { status: "available"; source: string; matches: number; distinctDates: number; dates: string[]; terrain: "matched" | "terrain_unmatched"; pace: RunningPaceSummary; averageHeartRateBpm: RunningHeartRateSummary | null }
-  | { status: "insufficient_data"; reason: "invalid_target_pace" | "insufficient_matches"; source: string | null; matches: number; distinctDates: number; dates: string[]; terrain: "matched" | "terrain_unmatched"; pace: null; averageHeartRateBpm: null };
+  | { status: "available"; source: string; matches: number; distinctDates: number; dates: string[]; activityIds: string[]; heartRateMatches: number; heartRateDistinctDates: number; heartRateDates: string[]; terrain: "matched" | "terrain_unmatched"; pace: RunningPaceSummary; averageHeartRateBpm: RunningHeartRateSummary | null }
+  | { status: "insufficient_data"; reason: "invalid_target_pace" | "insufficient_matches"; source: string | null; matches: number; distinctDates: number; dates: string[]; activityIds: string[]; heartRateMatches: number; heartRateDistinctDates: number; heartRateDates: string[]; terrain: "matched" | "terrain_unmatched"; pace: null; averageHeartRateBpm: null };
 export type SimilarWorkout = { activity: RunningInput["activity"]; score: number; distancePenalty: number; terrainPenalty: number; shapePenalty: number; paceSecondsPerKm: number; pattern: WorkoutDescription["label"] };
 export type SimilarWorkouts = { status: "available" | "insufficient_data"; reason?: "invalid_target_pace"; candidateCount: number; matches: SimilarWorkout[] };
 export type WorkoutComparison = {
@@ -22,8 +23,7 @@ export type WorkoutComparison = {
 };
 
 function pace(input: RunningInput): number | null {
-  const { distanceMeters: distance, movingDurationSeconds: moving, durationSeconds: duration } = input.activity;
-  return distance !== null && distance > 0 && moving !== null && moving > 0 && moving <= duration ? 1000 * moving / distance : null;
+  return paceSecondsPerKm(input.activity);
 }
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -63,17 +63,23 @@ export function buildRunningBaseline(target: RunningInput, inputs: RunningInput[
   });
   const dates = [...new Set(candidates.map(input => input.activity.localDate))].sort();
   const enough = candidates.length >= 5 && dates.length >= 4;
-  const terrain = terrainKnown ? "matched" : "terrain_unmatched";
+  const terrain = terrainKnown && candidates.length > 0 ? "matched" : "terrain_unmatched";
+  const heartRateCandidates = candidates.filter(input => input.activity.averageHeartRateBpm !== null);
+  const heartRateDates = [...new Set(heartRateCandidates.map(input => input.activity.localDate))].sort();
   if (!enough || targetPace === null) return {
     status: "insufficient_data", reason: targetPace === null ? "invalid_target_pace" : "insufficient_matches",
-    source: target.activity.source, matches: candidates.length, distinctDates: dates.length, dates, terrain, pace: null, averageHeartRateBpm: null,
+    source: target.activity.source, matches: candidates.length, distinctDates: dates.length, dates, activityIds: candidates.map(input => input.activity.id),
+    heartRateMatches: heartRateCandidates.length, heartRateDistinctDates: heartRateDates.length, heartRateDates, terrain, pace: null, averageHeartRateBpm: null,
   };
   const candidatePaces = candidates.map(input => pace(input)!);
-  const heartRates = candidates.flatMap(input => input.activity.averageHeartRateBpm === null ? [] : [input.activity.averageHeartRateBpm]);
+  const heartRates = heartRateCandidates.map(input => input.activity.averageHeartRateBpm!);
   return {
-    status: "available", source: target.activity.source, matches: candidates.length, distinctDates: dates.length, dates, terrain,
+    status: "available", source: target.activity.source, matches: candidates.length, distinctDates: dates.length, dates,
+    activityIds: candidates.map(input => input.activity.id),
+    heartRateMatches: heartRateCandidates.length, heartRateDistinctDates: heartRateDates.length, heartRateDates,
+    terrain,
     pace: paceSummary(candidatePaces, targetPace),
-    averageHeartRateBpm: heartRates.length >= 5 ? heartRateSummary(heartRates, target.activity.averageHeartRateBpm) : null,
+    averageHeartRateBpm: heartRateCandidates.length >= 5 && heartRateDates.length >= 4 ? heartRateSummary(heartRates, target.activity.averageHeartRateBpm) : null,
   };
 }
 
@@ -97,7 +103,7 @@ export function rankSimilarWorkouts(target: RunningInput, inputs: RunningInput[]
     const candidateDistance = input.activity.distanceMeters; const candidateMoving = input.activity.movingDurationSeconds;
     const candidatePace = pace(input);
     if (input.activity.localDate < oldestDate || input.activity.localDate >= target.activity.localDate || input.activity.source !== target.activity.source || candidatePace === null || candidateDistance === null || candidateMoving === null || candidateDistance < distance * 0.75 || candidateDistance > distance * 1.25 || candidateMoving < moving * 0.60 || candidateMoving > moving * 1.65) return [];
-    const distancePenalty = Math.abs(Math.log(candidateDistance / distance));
+    const distancePenalty = Math.abs(candidateDistance / distance - 1);
     const targetClimb = climbDensity(target); const candidateClimb = climbDensity(input);
     const terrainPenalty = targetClimb !== null && candidateClimb !== null ? Math.min(0.30, Math.abs(candidateClimb - targetClimb) / 100) : 0.15;
     const pattern = describeWorkout(input).label;
@@ -108,8 +114,8 @@ export function rankSimilarWorkouts(target: RunningInput, inputs: RunningInput[]
 }
 
 function usableZones(input: RunningInput, key: "heartRateZones" | "powerZones") {
-  const component = input.detail[key]; const moving = input.activity.movingDurationSeconds;
-  if (component.status !== "available" || moving === null || moving <= 0 || moving > input.activity.durationSeconds) return null;
+  const component = input.detail[key]; const moving = usableMovingSeconds(input.activity);
+  if (component.status !== "available" || moving === null) return null;
   const zones: ActivityZones["heartRate"] = component.value;
   const total = zones.reduce((sum, zone) => sum + zone.seconds, 0);
   if (zones.length < 2 || total <= 0 || total < 0.8 * moving || total > moving + Math.max(5, 0.05 * moving) || zones.some((zone, index) => zone.zone !== index + 1 || zone.lowBoundary === undefined || (index > 0 && zone.lowBoundary <= zones[index - 1].lowBoundary!))) return null;
@@ -140,7 +146,7 @@ export function compareRunningWorkouts(target: RunningInput, reference: RunningI
   if (terrain === "unknown") quality.push("terrain_unknown");
   if (targetTemperature === null || referenceTemperature === null || targetWind === null || referenceWind === null) quality.push("weather_unknown");
   const targetDistance = target.activity.distanceMeters; const referenceDistance = reference.activity.distanceMeters;
-  const targetMoving = target.activity.movingDurationSeconds; const referenceMoving = reference.activity.movingDurationSeconds;
+  const targetMoving = usableMovingSeconds(target.activity); const referenceMoving = usableMovingSeconds(reference.activity);
   const hrComparable = target.activity.source === reference.activity.source && target.activity.averageHeartRateBpm !== null && reference.activity.averageHeartRateBpm !== null;
   const hrZones = zoneDifferences(target, reference, "heartRateZones"); const powerZones = zoneDifferences(target, reference, "powerZones");
   const gates = {
@@ -155,7 +161,7 @@ export function compareRunningWorkouts(target: RunningInput, reference: RunningI
     structures: { target: describeWorkout(target), reference: describeWorkout(reference) },
     differences: {
       distanceMeters: targetDistance !== null && targetDistance > 0 && referenceDistance !== null && referenceDistance > 0 ? targetDistance - referenceDistance : null,
-      movingSeconds: targetMoving !== null && targetMoving > 0 && targetMoving <= target.activity.durationSeconds && referenceMoving !== null && referenceMoving > 0 && referenceMoving <= reference.activity.durationSeconds ? targetMoving - referenceMoving : null,
+      movingSeconds: targetMoving !== null && referenceMoving !== null ? targetMoving - referenceMoving : null,
       paceSecondsPerKm: targetPace !== null && referencePace !== null ? targetPace - referencePace : null,
       averageHeartRateBpm: hrComparable ? target.activity.averageHeartRateBpm! - reference.activity.averageHeartRateBpm! : null,
     },

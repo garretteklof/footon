@@ -17,7 +17,7 @@ const scale = (snapshot: Nutrients, grams: number): Nutrients => Object.fromEntr
 const invalid = (message: string) => ({ success: false as const, error: { code: "invalid_input" as const, message } });
 function entryFromRow(row: FoodLog) {
   if (typeof row.id !== "string") throw new Error("Stored food log entry has no ID");
-  const { id, nutrientsJson, ...entry } = row;
+  const { id, userId: _userId, nutrientsJson, ...entry } = row;
   const nutrientsPer100g = JSON.parse(nutrientsJson) as Nutrients;
   return { id, ...entry, nutrientsPer100g, nutrients: scale(nutrientsPer100g, entry.quantityG) };
 }

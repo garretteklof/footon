@@ -272,6 +272,22 @@ test("a partial final history window is retried instead of marked complete", asy
   expect(x.storage.sqlite.query("SELECT last_outcome FROM sync_jobs WHERE kind = 'history'").get()).toEqual({ last_outcome: "partial" });
 });
 
+test("a persistently failing history window does not block later windows", async () => {
+  const x = fixture([["alice", "101"]]);
+  addJob(x.storage, "alice", "history", start.toISOString(), { historyStart: "2024-01-01", historyEnd: "2024-07-01" });
+  const client = fake(101, { fail: true });
+  const openClient = async () => client.garmin;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await runDueSync(x.ctx, { openClient });
+    x.storage.sqlite.query("UPDATE sync_jobs SET next_due_at = ? WHERE kind = 'history'").run(start.toISOString());
+  }
+  const report = await runDueSync(x.ctx, { openClient });
+
+  expect(report.jobs[0]).toMatchObject({ status: "partial" });
+  expect(client.calls.filter(call => call.dataset === "activities").map(call => call.start)).toContain("2024-03-31");
+});
+
 test("history resumes from coverage: a committed window is not fetched again and duplicates are not written", async () => {
   const x = fixture([["alice", "101"]]);
   addJob(x.storage, "alice", "history", start.toISOString(), { historyStart: "2024-01-01", historyEnd: "2024-04-01" });

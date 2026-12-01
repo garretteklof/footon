@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, isNull, like, lte, sql } from "drizzle-orm";
 import type { FootonDb } from "@footon/storage";
 import * as z from "zod/v4";
 import { activityDetails, completedActivities } from "./db/athlete-schema";
@@ -100,7 +100,13 @@ export function getActivitiesAwaitingDetail(
   range?: { startDate: string; endDate: string },
 ): CompletedActivity[] {
   if (!Number.isInteger(limit) || limit < 1) throw new Error("limit must be a positive integer");
-  const conditions = [eq(completedActivities.userId, userId), isNull(activityDetails.activityId)];
+  const conditions = [
+    eq(completedActivities.userId, userId),
+    isNull(activityDetails.activityId),
+    eq(completedActivities.source, "garmin"),
+    isNotNull(completedActivities.sourceKey),
+    like(completedActivities.sourceKey, "garmin:activity:%"),
+  ];
   if (range) conditions.push(gte(completedActivities.localDate, range.startDate), lte(completedActivities.localDate, range.endDate));
   return db.select({ activity: completedActivities }).from(completedActivities)
     .leftJoin(activityDetails, eq(activityDetails.activityId, completedActivities.id))
@@ -116,7 +122,13 @@ export function countActivitiesAwaitingDetail(
   userId: string,
   range?: { startDate: string; endDate: string },
 ): number {
-  const conditions = [eq(completedActivities.userId, userId), isNull(activityDetails.activityId)];
+  const conditions = [
+    eq(completedActivities.userId, userId),
+    isNull(activityDetails.activityId),
+    eq(completedActivities.source, "garmin"),
+    isNotNull(completedActivities.sourceKey),
+    like(completedActivities.sourceKey, "garmin:activity:%"),
+  ];
   if (range) conditions.push(gte(completedActivities.localDate, range.startDate), lte(completedActivities.localDate, range.endDate));
   return db.select({ count: sql<number>`count(*)` }).from(completedActivities)
     .leftJoin(activityDetails, eq(activityDetails.activityId, completedActivities.id))

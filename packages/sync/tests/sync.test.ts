@@ -168,7 +168,7 @@ test("a partial first window must be retried even after a newer successful impor
   await runGarminSync({ ...request, range: later, now: new Date("2026-10-24T20:00:00Z") });
   expect(getIncrementalRange(x.db, "alice", later.endDate, 1, 0).startDate).toBe(range.startDate);
   expect(getSyncFreshness(x.db, "alice", "garmin", "activities", { ...later, startDate: range.startDate })).toEqual({
-    status: "empty", lastAttemptAt: "2026-10-24T20:00:00.000Z", latestWindow: later, uncovered: [range],
+    status: "empty", covered: false, lastAttemptAt: "2026-10-24T20:00:00.000Z", latestWindow: later, uncovered: [range],
   });
   expect(getSyncFreshness(x.db, "bob", "garmin", "activities", later).uncovered).toEqual([later]);
 });
@@ -178,7 +178,7 @@ test("a legacy end date is not accepted as historical coverage", () => {
   x.db.insert(syncState).values({ userId: "alice", provider: "garmin", dataset: "activities",
     lastSuccessfulEnd: "2026-09-01", lastAttemptAt: "2026-09-01T21:00:00.000Z", status: "complete" }).run();
   expect(getIncrementalRange(x.db, "alice", "2026-10-24", 7, 2).startDate).toBe("2026-10-18");
-  expect(getSyncFreshness(x.db, "alice", "garmin", "activities", range)).toMatchObject({ status: "unattempted", uncovered: [range] });
+  expect(getSyncFreshness(x.db, "alice", "garmin", "activities", range)).toMatchObject({ status: "unattempted", covered: false, uncovered: [range] });
 });
 
 test("a later backfill cannot move the continuous cursor past an unattempted gap", async () => {
@@ -202,7 +202,7 @@ test("empty, failed, and never-issued dataset requests have distinct outcomes", 
   expect(x.db.select().from(syncState).where(eq(syncState.dataset, "hrv_rmssd")).get()?.status).toBe("unattempted");
   expect(report.datasets.hrv_rmssd.failed).toBe(0);
   expect(getSyncFreshness(x.db, "alice", "garmin", "hrv_rmssd", range)).toMatchObject({
-    status: "unattempted", lastAttemptAt: null, latestWindow: range, uncovered: [range],
+    status: "unattempted", covered: false, lastAttemptAt: null, latestWindow: range, uncovered: [range],
   });
 });
 
@@ -218,6 +218,23 @@ test("incremental sync overlaps the oldest dataset cursor", async () => {
 
   expect(report.range).toEqual({ startDate: "2026-10-18", endDate: "2026-10-24" });
   expect(source.calls[0]).toBe("activities:2026-10-18:2026-10-24");
+});
+
+test("incremental sync chunks a long uncovered range before requesting the provider", async () => {
+  const x = fixture();
+  const source = fakeGarmin();
+  const report = await runGarminIncrementalSync({
+    db: x.db, user: x.users[0], garmin: source.garmin,
+    today: "2026-10-24", lookbackDays: 200, overlapDays: 0,
+  });
+  const calls = source.calls.filter(call => call.startsWith("activities:"));
+  expect(calls.length).toBeGreaterThan(1);
+  for (const call of calls) {
+    const [, startDate, endDate] = call.split(":");
+    const days = Temporal.PlainDate.from(startDate).until(Temporal.PlainDate.from(endDate)).days + 1;
+    expect(days).toBeLessThanOrEqual(90);
+  }
+  expect(report.range).toEqual({ startDate: "2026-04-08", endDate: "2026-10-24" });
 });
 
 test("an endpoint error stops later requests and does not leak the error body", async () => {

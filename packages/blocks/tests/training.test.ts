@@ -48,6 +48,27 @@ test("invalid provider data preserves the old cache, while a successful refresh 
   expect((await x.plan(x.aliceUser, "refresh")).workouts[0].name).toBe("Moved");
 });
 
+test("one malformed provider workout is omitted without discarding readable rows", async () => {
+  const x = fixture();
+  x.state.items = [
+    { workout_date: "2026-10-20", name: "Readable" },
+    { workout_date: "2026-02-30", name: "Invalid" },
+  ];
+  const result = await x.plan();
+  expect(result).toMatchObject({ stale: false, rejectedWorkouts: 1, workouts: [{ date: "2026-10-20", name: "Readable" }] });
+  expect(result.warning).toContain("1 provider workouts");
+});
+
+test("historical date reads are bounded and do not replace the active planning cache", async () => {
+  const x = fixture(); await x.plan();
+  const before = getAccount(x.db, x.alice)!;
+  x.state.ranges.length = 0;
+  const result = await x.plan(x.aliceUser, { date: "2020-01-01" });
+  expect(x.state.ranges).toEqual([["2020-01-01", "2020-01-01"]]);
+  expect(result.workouts[0]?.date).toBe("2020-01-01");
+  expect(getAccount(x.db, x.alice)).toMatchObject({ start: before.start, end: before.end, snapshot: before.snapshot });
+});
+
 test("one user's cache and Final Surge session cannot be read by the other user", async () => {
   const x = fixture();
   x.state.items = [{ workout_date: "2026-10-20", name: "Alice plan" }];
