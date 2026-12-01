@@ -385,7 +385,7 @@ function syncStatusBody(result: SyncStatus, columns: number) {
   return result.athletes.map(status => {
     const operations = (method: "sso" | "personal") => status.operations
       .filter(operation => operation.method === method && operation.supported)
-      .map(operation => `${operation.operation}: ${operation.state}${operation.due ? " (due)" : ""}${operation.blockedReason ? ` [${operation.blockedReason}]` : ""}`)
+      .map(operation => `${operation.operation}: ${operation.state}${operation.due && operation.state !== "due" ? " (due)" : ""}${operation.blockedReason ? ` [${operation.blockedReason}]` : ""}`)
       .join(" · ");
     const coverage = Object.values(status.coverage.datasets);
     const lines = [
@@ -395,7 +395,7 @@ function syncStatusBody(result: SyncStatus, columns: number) {
       `Claim: ${status.claim ? `PID ${status.claim.pid} ${status.claim.pidStatus} since ${status.claim.acquiredAt}` : "none"}`,
       `Schedules: ${status.schedule.length ? status.schedule.map(job => `${job.kind} ${!job.enabled ? "off" : job.due ? "due" : `next ${job.nextDueAt}`}${job.lastOutcome ? ` · ${job.lastOutcome}` : ""}`).join("; ") : "none"}`,
       `Enrichment: ${status.enrichment.status} · ${count(status.enrichment.backlog)} queued${status.enrichment.deferredUntil ? ` · deferred until ${status.enrichment.deferredUntil}` : ""}${status.enrichment.hasError ? " · prior error" : ""}`,
-      `Coverage: ${status.coverage.range.startDate} to ${status.coverage.range.endDate} · ${coverage.filter(dataset => dataset.observed).length}/${coverage.length} datasets observed · ${count(status.backlog.uncoveredDatasetDays)} uncovered dataset-days · ${coverage.filter(dataset => dataset.partial).length} partial`,
+      `Coverage: ${status.coverage.range.startDate} to ${status.coverage.range.endDate} · ${coverage.filter(dataset => dataset.observed).length}/${coverage.length} datasets observed · ${coverage.filter(dataset => dataset.partial).length} partial`,
       `Backlog: ${count(status.backlog.uncoveredDatasetDays)} uncovered dataset-days · ${count(status.backlog.enrichment)} enrichment items`,
     ];
     return lines.map(line => block(line, columns)).join("\n");

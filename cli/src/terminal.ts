@@ -73,9 +73,10 @@ async function chooseAthlete() {
   if (!athletes.length) throw new Error("No athletes. Create one first.");
   return take(await ui.autocomplete({ message: "Select an athlete", options: athletes.map(a => ({ value: a.id, label: athleteLabel(a) })) }));
 }
-function failure(result: unknown) {
+export function failure(result: unknown) {
   if (typeof result !== "object" || result === null) return false;
   if ("ok" in result && result.ok === false || "success" in result && result.success === false || "removed" in result && result.removed === false) return true;
+  if ("jobs" in result && Array.isArray(result.jobs) && (result.jobs as unknown[]).some(job => typeof job === "object" && job !== null && "status" in job && job.status === "failed")) return true;
   return "issues" in result && Array.isArray(result.issues) && result.issues.length > 0;
 }
 async function dispatch(command: Command, flags: Flags, ask?: Prompt, onAthlete?: (context: AthleteContext) => void, onProgress?: (message: string) => void): Promise<unknown> {

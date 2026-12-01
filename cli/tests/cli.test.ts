@@ -5,6 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { commands } from "../src/commands";
+import { resultBody } from "../src/presentation";
+import { failure } from "../src/terminal";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const scratch: string[] = [];
@@ -463,11 +466,39 @@ test("sync status human output summarizes operations, schedules, coverage, and b
   const result = call("sync", "status", "--athlete", "alex");
   expect(result.code).toBe(0);
   expect(result.stdout).toContain("SSO capabilities:");
+  expect(result.stdout).not.toContain("due (due)");
   expect(result.stdout).toContain("Coverage:");
   expect(result.stdout).toContain("Backlog:");
+  const coverage = result.stdout.slice(result.stdout.indexOf("Coverage:"), result.stdout.indexOf("Backlog:"));
+  expect(coverage).not.toContain("uncovered dataset-days");
   expect(result.stdout.length).toBeLessThan(2_000);
 });
 
+
+test("run-due reports failed jobs as command failures but allows deliberate deferrals", () => {
+  expect(failure({ jobs: [{ status: "failed" }] })).toBe(true);
+  expect(failure({ jobs: [{ status: "deferred" }] })).toBe(false);
+});
+
+test("sync status human output avoids repeated due and backlog labels", () => {
+  const command = commands.find(item => item.name === "sync status")!;
+  const body = resultBody(command, {
+    athletes: [{
+      athlete: { id: "alex", name: "Alex", timezone: "UTC" },
+      operations: [{ method: "sso", operation: "history", supported: true, state: "due", due: true, blockedReason: null }],
+      claim: null,
+      schedule: [],
+      enrichment: { status: "never", backlog: 0, deferredUntil: null, hasError: false },
+      coverage: { range: { startDate: "2026-01-01", endDate: "2026-01-07" }, datasets: {} },
+      backlog: { uncoveredDatasetDays: 4, enrichment: 0 },
+    }],
+  }, 120);
+  const coverage = body.slice(body.indexOf("Coverage:"), body.indexOf("Backlog:"));
+  expect(body).toContain("history: due");
+  expect(body).not.toContain("due (due)");
+  expect(coverage).not.toContain("uncovered dataset-days");
+  expect(body).toContain("Backlog: 4 uncovered dataset-days");
+});
 
 test("sync status diagnoses a held claim and explicit recovery refuses the live owner", () => {
   const { home, call } = fixture();
