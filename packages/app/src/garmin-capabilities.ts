@@ -1,4 +1,4 @@
-import { getAthlete, garminTokenPath, type FootonDb } from "@footon/storage";
+import { getAthlete, garminTokenPath } from "@footon/storage";
 import {
   getGarminBinding,
   GarminProviderStopError,
@@ -9,7 +9,8 @@ import {
 } from "@footon/sync";
 import { garminCredentialEvidence } from "./garmin-credentials";
 
-export type AppContext = { db: FootonDb; home: string; now: () => Date };
+import type { AppContext } from "./workflows";
+export type { AppContext } from "./workflows";
 
 export const GARMIN_OPERATIONS = ["auth", "probe", "bind", "history", "incremental", "enrichment", "metrics"] as const;
 export type GarminOperation = typeof GARMIN_OPERATIONS[number];
@@ -65,7 +66,7 @@ export function garminCapabilities(ctx: AppContext, athleteId: string): GarminCa
     return GARMIN_OPERATIONS.map(operation => ({
       method,
       operation,
-      configured: file.configured,
+      configured: file,
       auth: authOutcome(state?.outcome),
       binding: method === "personal" ? "unverified" : binding,
       supported: method === "sso" || PERSONAL_OPERATIONS.has(operation),
@@ -79,8 +80,9 @@ function stopFor(capability: GarminCapability): ProviderStop | undefined {
   if (capability.cooldownUntil) {
     return { kind: "throttle", message: "Garmin rate limit cooldown is active; provider calls are deferred", retryAfter: capability.cooldownUntil };
   }
+  if (capability.operation === "auth") return undefined;
   if (capability.auth === "auth_failed") return { kind: "auth", message: "Garmin authentication failed; re-authenticate or check account access", retryAfter: null };
-  if (capability.auth === "binding_failed") return { kind: "binding", message: "The authenticated Garmin account does not match this Footon athlete", retryAfter: null };
+  if (capability.auth === "binding_failed" && capability.operation !== "bind") return { kind: "binding", message: "The authenticated Garmin account does not match this Footon athlete", retryAfter: null };
   return undefined;
 }
 
@@ -104,11 +106,8 @@ export function requireGarminCapability(
   if (operation !== "auth" && !capability.configured) {
     throw new GarminCapabilityError("configuration", method === "personal" ? "No saved Garmin Personal API key; run footon garmin auth --method personal" : "No saved Garmin token; run footon garmin auth");
   }
-  // Explicit auth is the retry path; a known failure or cooldown blocks the rest.
-  if (operation !== "auth") {
-    const stop = stopFor(capability);
-    if (stop) throw new GarminProviderStopError(stop);
-  }
+  const stop = stopFor(capability);
+  if (stop) throw new GarminProviderStopError(stop);
   if (method === "sso" && IMPORT_OPERATIONS.has(operation) && capability.binding !== "bound") {
     throw new GarminProviderStopError({ kind: "binding", message: "This Footon athlete is not bound to a Garmin account; run the bind command first", retryAfter: null });
   }

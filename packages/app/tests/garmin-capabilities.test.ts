@@ -140,3 +140,15 @@ test("Personal probe reads the Personal key and probe endpoints, never the SSO t
   expect(result).toMatchObject({ ok: true, method: "personal", accountBinding: "unverified", syncEnabled: false });
   expect(result.endpoints.profileSettings).toMatchObject({ status: "readable" });
 });
+
+
+test("bind can repair a binding stop but cannot bypass a provider cooldown", () => {
+  const x = fixture({ bound: false });
+  recordProviderStop(x.db, "alice", "sso", { kind: "binding", message: "fixture", retryAfter: null }, now);
+  expect(() => requireGarminCapability(x.ctx, "alice", "sso", "bind")).not.toThrow();
+  expect(() => requireGarminCapability(x.ctx, "alice", "sso", "incremental")).toThrow(GarminProviderStopError);
+  recordProviderStop(x.db, "alice", "sso", { kind: "throttle", message: "fixture", retryAfter: "2026-12-01T13:00:00.000Z" }, now);
+  for (const operation of ["auth", "bind"] as const) {
+    expect(() => requireGarminCapability(x.ctx, "alice", "sso", operation)).toThrow(GarminProviderStopError);
+  }
+});

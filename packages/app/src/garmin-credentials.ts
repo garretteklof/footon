@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { GarminPersonal, GarminPersonalError } from "@footon/garmin";
 
@@ -57,21 +57,12 @@ export function savePersonalKey(ssoPath: string, key: string) {
   } finally { rmSync(tmp, { force: true }); }
 }
 
-export type CredentialFileEvidence = { configured: boolean; modifiedAt: string | null };
-
-function fileEvidence(path: string): CredentialFileEvidence {
-  try {
-    const stat = statSync(path);
-    return stat.isFile() ? { configured: true, modifiedAt: new Date(stat.mtimeMs).toISOString() } : { configured: false, modifiedAt: null };
-  } catch { return { configured: false, modifiedAt: null }; }
-}
-
-/** Presence is configuration evidence, never proof that the provider accepts it. */
+/** Presence is configuration evidence, never proof that Garmin accepts it. */
 export function garminCredentialEvidence(ssoPath: string) {
-  return {
-    sso: fileEvidence(ssoPath),
-    personal: fileEvidence(personalKeyPath(ssoPath)),
+  const configured = (path: string) => {
+    try { return privateFile(lstatSync(path)); } catch { return false; }
   };
+  return { sso: configured(ssoPath), personal: configured(personalKeyPath(ssoPath)) };
 }
 
 export type PersonalProbeClient = {

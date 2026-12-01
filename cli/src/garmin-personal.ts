@@ -1,8 +1,6 @@
 import { GarminPersonal } from "@footon/garmin";
-import { GARMIN_PERSONAL_KEY_SETTINGS, clearPersonalKey, hasPersonalKey, probeGarminPersonal, readPersonalKey, savePersonalKey } from "@footon/app";
+import { GARMIN_PERSONAL_KEY_SETTINGS, readPersonalKey, savePersonalKey } from "@footon/app";
 import type { Prompt } from "./commands";
-
-export { clearPersonalKey, hasPersonalKey };
 
 export async function authenticatePersonal(ssoPath: string, ask: Prompt | undefined, replace: boolean) {
   if (!replace && readPersonalKey(ssoPath) !== undefined) return { status: "saved_key_exists", method: "personal" };
@@ -12,5 +10,3 @@ export async function authenticatePersonal(ssoPath: string, ask: Prompt | undefi
   savePersonalKey(ssoPath, key);
   return { status: "authenticated", method: "personal", syncEnabled: false };
 }
-
-export const checkPersonal = probeGarminPersonal;

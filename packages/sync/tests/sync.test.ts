@@ -248,3 +248,15 @@ test("terminal authentication errors stop the account and expose only a typed st
   expect(JSON.stringify(report)).not.toContain("provider secret");
   expect(JSON.stringify(report)).not.toContain("token-value");
 });
+
+
+test("dry-run binding failures do not persist provider state", async () => {
+  const x = fixture();
+  const { garmin, calls } = fakeGarmin();
+  garmin.profile.get = async () => ({ profileId: 999 });
+  const error: unknown = await runGarminSync({ db: x.db, user: x.users[0], garmin, range, dryRun: true })
+    .catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(Error);
+  expect(readProviderState(x.db, "alice", "sso")).toBeUndefined();
+  expect(calls).toEqual([]);
+});

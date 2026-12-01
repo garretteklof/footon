@@ -444,6 +444,10 @@ test("sync configure persists explicit per-athlete policy and status is offline"
   success(call("init", "--json"));
   success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
 
+  const empty = call("sync", "configure", "--athlete", "alex", "--json");
+  expect(empty.code).toBe(1);
+  expect(empty.stderr).toContain("Specify a cadence or a history range");
+
   expect(success(call("sync", "configure", "--athlete", "alex", "--incremental-minutes", "15", "--enrichment-minutes", "0", "--metrics-minutes", "30", "--json")))
     .toMatchObject({ athleteId: "alex", enabled: ["incremental", "metrics"], historyQueued: false });
   const status = success(call("sync", "status", "--athlete", "alex", "--json")) as { offline: boolean; athletes: { athlete: { id: string }; schedule: { kind: string; enabled: boolean; cadenceSeconds: number | null }[] }[] };

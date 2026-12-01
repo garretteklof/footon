@@ -1,4 +1,4 @@
-import { getGarminClaim, getSyncFreshness, listAthletes, syncJobs, type SyncJob } from "@footon/storage";
+import { getGarminClaim, getSyncFreshness, listAthletes, listGarminJobs, type SyncJob } from "@footon/storage";
 import { getGarminEnrichment, SYNC_DATASETS } from "@footon/sync";
 import { garminCapabilities, type AppContext, type GarminCapability, type GarminOperation } from "./garmin-capabilities";
 
@@ -102,7 +102,7 @@ export type SyncStatus = {
 
 function credentialLabel(capability: GarminCapability): SyncOperationStatus["credential"] {
   if (!capability.configured) return "absent";
-  if (capability.auth === "auth_failed") return "stale";
+  if (capability.operation !== "auth" && capability.auth === "auth_failed") return "stale";
   if (capability.auth === "authenticated") return "verified";
   return "unverified";
 }
@@ -119,8 +119,8 @@ function operationState(
   if (capability.operation === "enrichment" && enrichmentDeferredUntil && enrichmentDeferredUntil > now) {
     return { state: "deferred", blockedReason: "deferred" };
   }
-  if (capability.auth === "auth_failed") return { state: "blocked", blockedReason: "auth_failed" };
-  if (capability.auth === "binding_failed") return { state: "blocked", blockedReason: "binding_failed" };
+  if (capability.operation !== "auth" && capability.auth === "auth_failed") return { state: "blocked", blockedReason: "auth_failed" };
+  if (capability.operation !== "auth" && capability.operation !== "bind" && capability.auth === "binding_failed") return { state: "blocked", blockedReason: "binding_failed" };
   if (capability.method === "sso" && IMPORT_OPERATIONS.has(capability.operation) && capability.binding !== "bound") {
     return { state: "blocked", blockedReason: "not_bound" };
   }
@@ -128,19 +128,20 @@ function operationState(
     if (capability.operation === "bind") {
       return capability.binding === "bound" ? { state: "complete", blockedReason: null } : { state: "never_attempted", blockedReason: null };
     }
+    if (IMPORT_OPERATIONS.has(capability.operation)) return { state: "never_attempted", blockedReason: null };
     if (capability.auth === "authenticated") return { state: "complete", blockedReason: null };
     if (capability.auth === "transient_failed") return { state: "failed", blockedReason: null };
     return { state: "never_attempted", blockedReason: null };
   }
-  if (!job.enabled) return { state: "disabled", blockedReason: "disabled" };
   if (job.kind === "history" && (job.lastOutcome === "complete" || job.lastOutcome === "empty")) {
-    return job.nextDueAt <= now
+    return job.enabled && job.nextDueAt <= now
       ? { state: "due", blockedReason: null }
       : { state: "complete", blockedReason: null };
   }
+  if (!job.enabled) return { state: "disabled", blockedReason: "disabled" };
   if (job.lastOutcome === "deferred" && job.nextDueAt > now) return { state: "deferred", blockedReason: "deferred" };
   if (job.lastOutcome === "failed") return { state: "failed", blockedReason: "last_failure" };
-  if (!job.lastAttemptAt) return { state: "never_attempted", blockedReason: null };
+  if (!job.lastAttemptAt) return { state: job.kind === "history" && job.nextDueAt <= now ? "due" : "never_attempted", blockedReason: null };
   if (job.lastOutcome === "partial") return { state: "partial", blockedReason: null };
   if (job.nextDueAt <= now) return { state: "due", blockedReason: null };
   return { state: "scheduled", blockedReason: null };
@@ -186,7 +187,7 @@ export function getSyncStatus(ctx: AppContext, options: { athleteId?: string } =
     athletes: selected.map(athlete => {
       const today = Temporal.Instant.fromEpochMilliseconds(now.getTime()).toZonedDateTimeISO(athlete.timezone).toPlainDate();
       const range = { startDate: today.subtract({ days: 6 }).toString(), endDate: today.toString() };
-      const jobs = ctx.db.select().from(syncJobs).all().filter(job => job.userId === athlete.id && job.provider === "garmin");
+      const jobs = listGarminJobs(ctx.db, athlete.id);
       const claim = getGarminClaim(ctx.db, athlete.id);
       const enrichment = getGarminEnrichment(ctx.db, athlete.id);
       const enrichmentDeferredUntil = enrichment.deferredUntil && enrichment.deferredUntil > nowIso ? enrichment.deferredUntil : null;
@@ -206,7 +207,7 @@ export function getSyncStatus(ctx: AppContext, options: { athleteId?: string } =
           binding: capability.binding,
           cooldownUntil: capability.cooldownUntil,
           lastCheckedAt: capability.lastCheckedAt,
-          lastAttemptAt: job?.lastAttemptAt ?? (capability.operation === "enrichment" ? enrichment.lastAttemptAt : capability.lastCheckedAt),
+          lastAttemptAt: job?.lastAttemptAt ?? (capability.operation === "enrichment" && capability.method === "sso" ? enrichment.lastAttemptAt : checked ? capability.lastCheckedAt : null),
           lastSuccessAt: job?.lastSuccessAt ?? (checked && capability.auth === "authenticated" ? capability.lastCheckedAt : null),
           nextDueAt: job?.nextDueAt ?? null,
           due: !!job?.enabled && job.nextDueAt <= nowIso,

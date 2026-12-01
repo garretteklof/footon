@@ -1,13 +1,13 @@
 import { existsSync } from "node:fs";
 import { addAthlete, addSenderMapping, databaseHealth, finalSurgeCredentials, garminTokenPath, getSyncFreshness, listAthletes, listSenderMappings, loadSettings, migrateStorage, openStorage, openStorageReadOnly, recoverDeadGarminClaim, removeAthlete, removeSenderMapping, resolveDatabasePath, resolveFootonHome, selectAthlete, updateAthlete, type Athlete, type FootonDb } from "@footon/storage";
-import { createFoodClient, configureSyncSchedule, getSyncStatus, getTrainingEvidence, getTrainingPlan, requireGarminCapability, resumeDeferredGarminJobs, runDueSync, updateAppSettings, type AppContext } from "@footon/app";
+import { clearPersonalKey, hasPersonalKey, probeGarminPersonal, createFoodClient, configureSyncSchedule, getSyncStatus, getTrainingEvidence, getTrainingPlan, requireGarminCapability, resumeDeferredGarminJobs, runDueSync, updateAppSettings, type AppContext } from "@footon/app";
 import { ACTIVITY_TYPES, checkFinalSurge, countCompletedActivities, getActivityDetail, getAthleteProfile, getCompletedActivities, getCompletedActivity, getLatestCompletedActivity, recordCompletedActivity, setAthleteProfile, summarizeTrainingRange, type AthleteProfileInput } from "@footon/blocks";
 import { dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
 import { VITALS_METRICS, deleteManualObservation, getLatestObservation, getObservations, observationInputSchema, recordObservation, summarizeVitals, updateManualObservation } from "@footon/vitals";
 import { FileTokenStore } from "@footon/garmin";
 import { DEFAULT_ENRICH_LIMIT, MAX_ENRICH_LIMIT, SYNC_DATASETS, bindGarminAccount, enrichGarminActivities, getGarminBinding, getGarminEnrichment, recordProviderAuthenticated, requireGarminAccount, runGarminHistorySync, runGarminIncrementalSync, syncGarminMetrics } from "@footon/sync";
 import { authenticateGarmin, loadGarmin, withGarminClaim } from "./garmin";
-import { authenticatePersonal, checkPersonal, clearPersonalKey, hasPersonalKey } from "./garmin-personal";
+import { authenticatePersonal } from "./garmin-personal";
 import { activeAthlete, resolveCliAthlete, saveAthleteId, savedAthleteId, type AthleteContext } from "./athlete-context";
 
 export type Flags = Record<string, string | boolean | undefined>;
@@ -280,7 +280,7 @@ export const commands: Command[] = [
   }),
   scoped("garmin personal-check", "Probe Personal API reads without syncing", dates, false, (db,u,f) => {
     requireGarminCapability(appContext(db), u.id, "personal", "probe");
-    return checkPersonal(garminTokenPath(u.id), dateRange(f));
+    return probeGarminPersonal(garminTokenPath(u.id), dateRange(f));
   }),
   scoped("garmin bind", "Verify and bind the saved Garmin SSO account", [garminMethod], true, async(db,u,f) => {
     requireSso(f);
@@ -342,7 +342,7 @@ export const commands: Command[] = [
       requireGarminCapability(appContext(db), u.id, "sso", "incremental");
       const garmin = await loadGarmin(tokenPath, dryRun);
       const report = await runGarminIncrementalSync({ db, user: u, lookbackDays: f.days ? integer(f,"days",1,3660) : undefined, garmin, dryRun });
-      if (dryRun || f["no-enrich"] === true) return report;
+      if (report.stop || dryRun || f["no-enrich"] === true) return report;
       requireGarminCapability(appContext(db), u.id, "sso", "enrichment");
       const limit = value(f,"enrich-limit") === undefined ? DEFAULT_ENRICH_LIMIT : integer(f,"enrich-limit",1,MAX_ENRICH_LIMIT);
       const enrichment = await enrichGarminActivities({ db, user: u, garmin, limit, onProgress: progress });

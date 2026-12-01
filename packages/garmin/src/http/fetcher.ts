@@ -169,11 +169,13 @@ export class Fetcher {
 
   /** `safeUrl` must already be redacted (see `#redactUrl`) — callers compute it once. */
   async #toError(res: Response, safeUrl: string): Promise<Error> {
-    const body = await res.text().catch(() => "");
     if (res.status === 429) {
-      const raw = res.headers.get("retry-after");
-      const retryAfter = raw && !Number.isNaN(Number(raw)) ? Number(raw) : undefined;
-      return new GarminRateLimitError(`Rate limited by Garmin at ${safeUrl}`, retryAfter);
+      const observedAt = Date.now();
+      const raw = res.headers.get("retry-after")?.trim();
+      const seconds = !raw ? Number.NaN : /^\d+$/.test(raw) ? Number(raw) : (Date.parse(raw) - observedAt) / 1000;
+      const retryAfter = Number.isFinite(seconds) && seconds * 1000 <= 8.64e15 - observedAt ? Math.max(0, seconds) : undefined;
+      await res.body?.cancel().catch(() => undefined);
+      return new GarminRateLimitError(`Rate limited by Garmin at ${safeUrl}`, retryAfter, { observedAt });
     }
     if (res.status === 401 || res.status === 403) {
       return new GarminAuthError(`Not authorized for ${safeUrl} (${res.status})`);
@@ -182,7 +184,7 @@ export class Fetcher {
       `Request to ${safeUrl} failed with ${res.status}`,
       res.status,
       safeUrl,
-      body,
+      await res.text().catch(() => ""),
     );
   }
 

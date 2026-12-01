@@ -36,6 +36,20 @@ export function listDueJobs(db: FootonDb, now: string | Date, limit = 100): Sync
   ).limit(limit).all();
 }
 
+export function listGarminJobs(db: FootonDb, athleteId: string) {
+  return db.select().from(syncJobs).where(and(eq(syncJobs.userId, athleteId), eq(syncJobs.provider, GARMIN))).all();
+}
+
+function jobMatches(key: JobKey) {
+  return and(eq(syncJobs.userId, key.userId), eq(syncJobs.provider, key.provider),
+    eq(syncJobs.method, key.method), eq(syncJobs.kind, key.kind));
+}
+
+/** Re-read a candidate after claiming its athlete; the due list is only a snapshot. */
+export function getDueJob(db: FootonDb, key: JobKey, now: Date) {
+  return db.select().from(syncJobs).where(and(jobMatches(key), eq(syncJobs.enabled, true), lte(syncJobs.nextDueAt, now.toISOString()))).get();
+}
+
 /** Makes enabled auth/binding-deferred SSO jobs due after a successful account repair. */
 export function wakeDeferredGarminJobs(db: FootonDb, athleteId: string, now: string | Date) {
   const at = typeof now === "string" ? now : now.toISOString();
@@ -107,10 +121,7 @@ export function pinHistoryRange(
   owner: string,
   range: { startDate: string; endDate: string },
 ): SyncJob | undefined {
-  const jobKey = and(
-    eq(syncJobs.userId, key.userId), eq(syncJobs.provider, key.provider),
-    eq(syncJobs.method, key.method), eq(syncJobs.kind, key.kind),
-  );
+  const jobKey = jobMatches(key);
   const owned = exists(db.select({ one: sql`1` }).from(syncClaims).where(and(
     eq(syncClaims.userId, key.userId), eq(syncClaims.provider, key.provider), eq(syncClaims.owner, owner),
   )));
@@ -122,20 +133,22 @@ export function pinHistoryRange(
 }
 
 /** Atomic: the claim-owner check and the write are one statement. */
-export function finishJob(db: FootonDb, key: JobKey, owner: string, outcome: JobOutcome) {
-  const at = new Date().toISOString();
+export function finishJob(db: FootonDb, key: JobKey, owner: string, outcome: JobOutcome, now = new Date()) {
+  const at = now.toISOString();
+  const succeeded = outcome.status === "complete" || outcome.status === "empty";
   const owned = exists(db.select({ one: sql`1` }).from(syncClaims).where(and(
     eq(syncClaims.userId, key.userId), eq(syncClaims.provider, key.provider), eq(syncClaims.owner, owner),
   )));
   return !!db.update(syncJobs).set({
     nextDueAt: outcome.nextDueAt,
+    ...(key.kind === "history" && succeeded ? { enabled: false } : {}),
     lastAttemptAt: at,
-    lastSuccessAt: outcome.status === "complete" || outcome.status === "empty" ? at : sql`${syncJobs.lastSuccessAt}`,
+    lastSuccessAt: succeeded ? at : sql`${syncJobs.lastSuccessAt}`,
     lastOutcome: outcome.status,
     lastError: outcome.status === "deferred" && outcome.deferredBy ? `deferred:${outcome.deferredBy}` : outcome.error ?? null,
     updatedAt: at,
   }).where(and(
-    eq(syncJobs.userId, key.userId), eq(syncJobs.provider, key.provider), eq(syncJobs.method, key.method), eq(syncJobs.kind, key.kind),
+    jobMatches(key),
     owned,
   )).returning({ userId: syncJobs.userId }).get();
 }

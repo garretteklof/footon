@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { GarminError } from "@footon/garmin";
 import {
   claimGarmin,
   finishJob,
   getAthlete,
+  getDueJob,
+  getGarminClaim,
   getSyncWindows,
   getUncoveredSyncRanges,
   listDueJobs,
@@ -21,7 +24,6 @@ import {
   discoverGarminHistoryStart,
   enrichGarminActivities,
   GarminProviderStopError,
-  getIncrementalRange,
   providerStop,
   recordProviderStop,
   requireVerifiedGarminAccount,
@@ -34,8 +36,9 @@ import {
   type GarminMetricsClient,
   type ProviderStop,
   type SyncReport,
+  type Wait,
 } from "@footon/sync";
-import { GarminCapabilityError, requireGarminCapability, type AppContext, type GarminOperation } from "./garmin-capabilities";
+import { GarminCapabilityError, requireGarminCapability, type AppContext } from "./garmin-capabilities";
 
 export type ScheduleOptions = {
   /** Minutes between runs; only an explicit value creates or updates the schedule. 0 disables it. */
@@ -80,8 +83,6 @@ export const MAX_JOBS = 8;
 export const MAX_COOPERATIVE_MS = 8 * 60_000;
 const DEFAULT_CADENCE_SECONDS: Record<JobKind, number> = { history: 0, incremental: 3600, enrichment: 3600, metrics: 6 * 3600 };
 const HISTORY_SLICE_DAYS = 90;
-/** A finished history job must not repeat on its own. */
-const HISTORY_DONE_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 const INCREMENTAL_DAYS = 7;
 const TRANSIENT_BASE_MS = 60_000;
 const TRANSIENT_MAX_MS = 60 * 60_000;
@@ -89,11 +90,7 @@ const TRANSIENT_MAX_MS = 60 * 60_000;
 const BLOCKED_RECHECK_MS = 60 * 60_000;
 const CONTINUE_MS = 60_000;
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-const OPERATIONS: Record<JobKind, GarminOperation> = {
-  history: "history", incremental: "incremental", enrichment: "enrichment", metrics: "metrics",
-};
-
-class BudgetExceeded extends Error {
+class BudgetExceeded extends GarminError {
   constructor() {
     super("Footon run-due budget exhausted");
     this.name = "BudgetExceeded";
@@ -129,7 +126,7 @@ function observing<T extends object>(target: T, canRun: () => boolean, remaining
             catch (error) { clearTimeout(timer); reject(error instanceof Error ? error : new Error("Garmin request failed")); return; }
             request.then(
               result => { clearTimeout(timer); if (expired) reject(new BudgetExceeded()); else resolve(result); },
-              error => { clearTimeout(timer); if (expired) reject(new BudgetExceeded()); else reject(error instanceof Error ? error : new Error("Garmin request failed")); },
+              error => { clearTimeout(timer); reject(error instanceof Error ? error : new Error("Garmin request failed")); },
             );
           });
         };
@@ -199,7 +196,7 @@ function syncOutcome(job: SyncJob, report: SyncReport, now: Date): JobOutcome {
 
 async function historyOutcome(
   ctx: AppContext, job: SyncJob, athlete: Athlete, garmin: RunnerClient, options: RunDueOptions,
-  wait: (ms: number) => Promise<void>, owner: string, now: Date,
+  wait: Wait, owner: string, now: Date,
 ): Promise<JobOutcome> {
   const today = localToday(ctx, athlete);
   let range: { startDate: string; endDate: string };
@@ -219,7 +216,7 @@ async function historyOutcome(
   const covers = (window: { startDate: string; endDate: string }) => SYNC_DATASETS.some(dataset =>
     getUncoveredSyncRanges(getSyncWindows(ctx.db, athlete.id, "garmin", dataset, window), window).length > 0);
   const index = windows.findIndex(covers);
-  if (index < 0) return { status: "complete", nextDueAt: new Date(now.getTime() + HISTORY_DONE_MS).toISOString(), error: null };
+  if (index < 0) return { status: "complete", nextDueAt: now.toISOString(), error: null };
 
   const report = await runGarminHistorySync({
     db: ctx.db, user: athlete, garmin, range: windows[index], now, onProgress: options.onProgress, wait,
@@ -235,7 +232,7 @@ async function historyOutcome(
   }
   // One bounded window per invocation; coverage decides where the next one resumes.
   return index === windows.length - 1
-    ? { status: "complete", nextDueAt: new Date(now.getTime() + HISTORY_DONE_MS).toISOString(), error: null }
+    ? { status: "complete", nextDueAt: now.toISOString(), error: null }
     : { status: "partial", nextDueAt: new Date(now.getTime() + 1000).toISOString(), error: null };
 }
 
@@ -244,24 +241,33 @@ async function executeJob(
   canRun: () => boolean, remaining: () => number, owner: string,
 ): Promise<JobOutcome> {
   const method = job.method === "personal" ? "personal" : "sso";
-  try { requireGarminCapability(ctx, athlete.id, method, OPERATIONS[job.kind]); }
-  catch (error) {
-    if (error instanceof GarminProviderStopError) throw error;
-    if (error instanceof GarminCapabilityError && error.reason === "configuration") {
-      throw new GarminProviderStopError({ kind: "auth", message: "Garmin credentials are not configured; authenticate this athlete", retryAfter: null });
-    }
-    throw error;
-  }
-  if (!options.openClient) throw new Error("runDueSync needs a Garmin client factory");
-  let exceeded = false;
-  const garmin = observing(await options.openClient(athlete), canRun, remaining, () => { exceeded = true; });
-  // A rate-limit wait that cannot finish inside the budget defers instead of sleeping past it.
-  const wait = async (ms: number) => {
-    if (remaining() <= ms) { exceeded = true; throw new BudgetExceeded(); }
-    await (options.wait ?? pause)(ms);
-  };
   const now = ctx.now();
+  let exceeded = false;
   try {
+    try { requireGarminCapability(ctx, athlete.id, method, job.kind); }
+    catch (error) {
+      if (error instanceof GarminProviderStopError) throw error;
+      if (error instanceof GarminCapabilityError && error.reason === "configuration") {
+        throw new GarminProviderStopError({ kind: "auth", message: "Garmin credentials are not configured; authenticate this athlete", retryAfter: null });
+      }
+      throw error;
+    }
+    if (!options.openClient) throw new Error("runDueSync needs a Garmin client factory");
+    const garmin = observing(await options.openClient(athlete), canRun, remaining, () => { exceeded = true; });
+    // A rate-limit wait that cannot finish inside the budget defers instead of sleeping past it.
+    const wait = async (ms: number, rateLimited = false) => {
+      if (!canRun() || remaining() <= ms) {
+        if (rateLimited) {
+          const now = ctx.now();
+          const stop = { kind: "throttle", message: "Garmin is rate limiting this account; provider calls are deferred", retryAfter: new Date(now.getTime() + ms).toISOString() } as const;
+          recordProviderStop(ctx.db, job.userId, method, stop, now);
+          throw new GarminProviderStopError(stop);
+        }
+        exceeded = true;
+        throw new BudgetExceeded();
+      }
+      await (options.wait ?? pause)(ms);
+    };
     let outcome: JobOutcome;
     if (job.kind === "history") outcome = await historyOutcome(ctx, job, athlete, garmin, options, wait, owner, now);
     else if (job.kind === "enrichment") {
@@ -291,22 +297,21 @@ async function executeJob(
       }
     } else {
       const today = localToday(ctx, athlete);
-      const recent = getIncrementalRange(ctx.db, athlete.id, today, INCREMENTAL_DAYS, 2).startDate;
-      // Historical gaps belong to the history job, so a recent poll never stretches years back.
-      const startDate = recent < addDays(today, -(INCREMENTAL_DAYS - 1)) ? addDays(today, -(INCREMENTAL_DAYS - 1)) : recent;
+      // Historical gaps belong to the history job. Recurring polls cover recent days only.
+      const startDate = addDays(today, -(INCREMENTAL_DAYS - 1));
       const report = await runGarminSync({ db: ctx.db, user: athlete, garmin, range: { startDate, endDate: today }, now });
       outcome = syncOutcome(job, report, now);
     }
-    if (exceeded) return { status: "deferred", nextDueAt: now.toISOString(), error: "Run budget exhausted; work resumes next tick" };
+    if (exceeded && !outcome.deferredBy) return { status: "deferred", deferredBy: "budget", nextDueAt: now.toISOString(), error: "Run budget exhausted; work resumes next tick" };
     return outcome;
   } catch (error) {
-    if (exceeded || error instanceof BudgetExceeded) {
-      return { status: "deferred", nextDueAt: now.toISOString(), error: "Run budget exhausted; work resumes next tick" };
-    }
-    const stop = providerStop(error, now);
+    const stop = providerStop(error, ctx.now());
     if (stop) {
-      persistObservedStop(ctx, job, error, stop, now);
-      return stopOutcome(stop, job, now);
+      persistObservedStop(ctx, job, error, stop, ctx.now());
+      return stopOutcome(stop, job, ctx.now());
+    }
+    if (exceeded || error instanceof BudgetExceeded) {
+      return { status: "deferred", deferredBy: "budget", nextDueAt: now.toISOString(), error: "Run budget exhausted; work resumes next tick" };
     }
     return { status: "failed", nextDueAt: retryDue(job, now), error: "Garmin job failed; details were omitted" };
   }
@@ -326,32 +331,27 @@ export async function runDueSync(ctx: AppContext, options: RunDueOptions = {}): 
   const jobs: RunDueJobReport[] = [];
   let stoppedBy: RunDueReport["stoppedBy"] = null;
 
-  for (const job of due) {
+  for (const candidate of due) {
     if (jobs.length >= maxJobs) break;
     if (!canRun()) { stoppedBy = options.signal?.aborted ? "cancelled" : "deadline"; break; }
-    const athlete = getAthlete(ctx.db, job.userId);
-    if (!athlete) { jobs.push({ userId: job.userId, kind: job.kind, status: "skipped", error: "Unknown athlete" }); continue; }
-    const owner = `${process.pid}:${randomUUID()}`;
-    if (!claimGarmin(ctx.db, job.userId, owner)) {
-      jobs.push({ userId: job.userId, kind: job.kind, status: "skipped", error: "Another process holds this athlete's Garmin claim" });
+    const { userId, kind } = candidate;
+    if (!getAthlete(ctx.db, userId)) continue;
+    const owner = randomUUID();
+    if (!claimGarmin(ctx.db, userId, owner)) {
+      jobs.push({ userId, kind, status: "skipped", error: "Another process holds this athlete's Garmin claim" });
       continue;
     }
-    let outcome: JobOutcome;
     try {
-      outcome = await executeJob(ctx, job, athlete, options, canRun, remaining, owner);
-    } catch (error) {
-      const now = ctx.now();
-      const stop = providerStop(error, now);
-      if (stop) persistObservedStop(ctx, job, error, stop, now);
-      outcome = stop ? stopOutcome(stop, job, now) : { status: "failed", nextDueAt: retryDue(job, now), error: "Garmin job failed; details were omitted" };
-    }
-    let persisted = false;
-    try { persisted = finishJob(ctx.db, job, owner, outcome); }
-    finally { releaseGarmin(ctx.db, job.userId, owner); }
-    jobs.push({
-      userId: job.userId, kind: job.kind, status: persisted ? outcome.status : "skipped",
-      nextDueAt: outcome.nextDueAt, error: persisted ? outcome.error ?? null : "Another process reclaimed this athlete's claim",
-    });
+      const job = getDueJob(ctx.db, candidate, ctx.now());
+      const athlete = getAthlete(ctx.db, userId);
+      if (!job || !athlete) continue;
+      const outcome = await executeJob(ctx, job, athlete, options, canRun, remaining, owner);
+      const persisted = finishJob(ctx.db, job, owner, outcome, ctx.now());
+      jobs.push({
+        userId, kind, status: persisted ? outcome.status : "skipped",
+        nextDueAt: outcome.nextDueAt, error: persisted ? outcome.error ?? null : "Athlete claim or job changed before completion",
+      });
+    } finally { releaseGarmin(ctx.db, userId, owner); }
   }
   return { startedAt: startedAt.toISOString(), deadline: deadline.toISOString(), considered: due.length, jobs, stoppedBy };
 }
@@ -374,11 +374,15 @@ export function configureSyncSchedule(ctx: AppContext, athleteId: string, option
   if (options.incrementalMinutes !== undefined) schedules.push(["incremental", minutes(options.incrementalMinutes)]);
   if (options.enrichmentMinutes !== undefined) schedules.push(["enrichment", minutes(options.enrichmentMinutes)]);
   if (options.metricsMinutes !== undefined) schedules.push(["metrics", minutes(options.metricsMinutes)]);
+  if (!schedules.length && !options.history) throw new Error("Specify a cadence or a history range");
   if (options.history && options.history !== "all"
     && (!validDate(options.history.startDate) || !validDate(options.history.endDate) || options.history.startDate > options.history.endDate)) {
     throw new Error("History dates must use a valid ordered YYYY-MM-DD range");
   }
   ctx.db.transaction(tx => {
+    if (getGarminClaim(tx, athleteId)?.pidStatus === "present_or_unverifiable") {
+      throw new Error("Another Footon Garmin command is running for this athlete; retry when it finishes");
+    }
     for (const [kind, cadenceMinutes] of schedules) {
       const enabled = cadenceMinutes > 0;
       const shared = { enabled, cadenceSeconds: enabled ? cadenceMinutes * 60 : null, updatedAt: at };
@@ -396,9 +400,9 @@ export function configureSyncSchedule(ctx: AppContext, athleteId: string, option
         cadenceSeconds: null, nextDueAt: at, createdAt: at, updatedAt: at, ...range,
       }).onConflictDoUpdate({
         target: [syncJobs.userId, syncJobs.provider, syncJobs.method, syncJobs.kind],
-        set: { enabled: true, cadenceSeconds: null, nextDueAt: at, updatedAt: at, ...range },
+        set: { enabled: true, cadenceSeconds: null, nextDueAt: at, updatedAt: at, lastOutcome: null, lastError: null, lastAttemptAt: null, lastSuccessAt: null, ...range },
       }).run();
     }
-  });
+  }, { behavior: "immediate" });
   return { athleteId, enabled: schedules.filter(([, cadenceMinutes]) => cadenceMinutes > 0).map(([kind]) => kind), historyQueued: !!options.history };
 }

@@ -2,13 +2,14 @@ import { and, eq } from "drizzle-orm";
 import {
   GarminAuthError,
   GarminConnectionError,
+  GarminError,
   GarminPersonalError,
   GarminRateLimitError,
 } from "@footon/garmin";
 import { syncState, type FootonDb } from "@footon/storage";
 import { GarminBindingError, requireGarminAccount } from "./account";
 
-export type Wait = (ms: number) => Promise<void>;
+export type Wait = (ms: number, rateLimited?: boolean) => Promise<void>;
 
 export const sleepMs: Wait = ms => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -32,7 +33,7 @@ export async function retryRateLimited<T>(
       const seconds = error.retryAfter ?? 2 ** (attempt + 1);
       if (seconds > RATE_LIMIT_WAIT_CAP_SECONDS) throw error;
       onProgress?.(`Garmin rate limit; waiting ${seconds}s`);
-      await wait(seconds * 1000);
+      await wait(seconds * 1000, true);
     }
   }
 }
@@ -48,7 +49,7 @@ export type ProviderStop = {
 };
 
 /** A typed provider outcome that stops every further request for one account. */
-export class GarminProviderStopError extends Error {
+export class GarminProviderStopError extends GarminError {
   constructor(readonly stop: ProviderStop) {
     super(stop.message);
     this.name = "GarminProviderStopError";
@@ -65,7 +66,7 @@ export function providerStop(error: unknown, now: Date): ProviderStop | undefine
     return {
       kind: "throttle",
       message: "Garmin is rate limiting this account; provider calls are deferred",
-      retryAfter: new Date(now.getTime() + seconds * 1000).toISOString(),
+      retryAfter: new Date((error.observedAt ?? now.getTime()) + seconds * 1000).toISOString(),
     };
   }
   if (error instanceof GarminPersonalError && (error.status === 429 || error.status === 401 || error.status === 403)) {
@@ -141,11 +142,12 @@ export async function requireVerifiedGarminAccount(
   userId: string,
   garmin: Parameters<typeof requireGarminAccount>[2],
   now: Date,
+  dryRun = false,
 ): Promise<void> {
   try { await requireGarminAccount(db, userId, garmin); }
   catch (error) {
     const stop = providerStop(error, now);
-    if (stop) recordProviderStop(db, userId, "sso", stop, now);
+    if (stop && !dryRun) recordProviderStop(db, userId, "sso", stop, now);
     throw error;
   }
 }

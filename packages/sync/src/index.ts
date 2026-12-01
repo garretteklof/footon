@@ -8,6 +8,7 @@ export {
   requireVerifiedGarminAccount,
   GarminProviderStopError,
   type GarminMethod,
+  type Wait,
   type ProviderState,
   type ProviderStop,
   type ProviderStopKind,

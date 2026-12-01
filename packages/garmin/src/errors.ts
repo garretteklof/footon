@@ -93,10 +93,13 @@ export class GarminRateLimitError extends GarminError {
     message: string,
     /** Seconds to wait before retrying, from the `Retry-After` header; absent without one. */
     readonly retryAfter?: number,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; observedAt?: number },
   ) {
     super(message, options);
+    this.observedAt = options?.observedAt;
   }
+
+  readonly observedAt?: number;
 }
 
 /** Any other non-2xx response. */

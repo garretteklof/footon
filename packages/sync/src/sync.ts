@@ -16,6 +16,7 @@ import type { Athlete } from "@footon/storage";
 import { addDays, localDateAt, validDate } from "./dates";
 import {
   activeProviderStop,
+  GarminProviderStopError,
   providerStop,
   recordProviderAuthenticated,
   recordProviderStop,
@@ -105,7 +106,7 @@ export type HistoryRequest = Omit<SyncRequest, "garmin" | "range" | "datasets"> 
   chunkDays?: number;
   onProgress?: (message: string) => void;
   /** Test seam for rate-limit waits. */
-  wait?: (ms: number) => Promise<void>;
+  wait?: Wait;
 };
 
 const emptyCounts = (): SyncCounts => ({ imported: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0 });
@@ -208,7 +209,7 @@ export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
   // A known cooldown makes zero provider calls, including the binding probe.
   const cooldown = activeProviderStop(request.db, request.user.id, "sso", now);
   if (cooldown) { report.stop = cooldown; return report; }
-  await requireVerifiedGarminAccount(request.db, request.user.id, request.garmin, now);
+  await requireVerifiedGarminAccount(request.db, request.user.id, request.garmin, now, dryRun);
   const existingRange = localRange(range);
   const wanted = new Set<SyncDataset>(request.datasets ?? SYNC_DATASETS);
   const knownActivities = dryRun ? getCompletedActivities(request.db, request.user.id, existingRange) : [];
@@ -364,22 +365,18 @@ export async function discoverGarminHistoryStart(
   garmin: Pick<GarminHistoryClient, "activities">,
   today: string,
 ): Promise<HistoryStart> {
-  try {
-    const total = await garmin.activities.count();
-    if (total > 0) {
-      const oldest = (await garmin.activities.list({ start: total - 1, limit: 1 }))[0] as { startTimeLocal?: unknown } | undefined;
-      const startDate = typeof oldest?.startTimeLocal === "string" ? oldest.startTimeLocal.slice(0, 10) : undefined;
-      if (startDate && validDate(startDate) && startDate <= today) {
-        return {
-          startDate,
-          source: "oldest-activity",
-          estimated: true,
-          reason: "Garmin exposes no account creation date; the earliest recorded activity bounds the import, and earlier history may exist.",
-        };
-      }
+  const total = await garmin.activities.count();
+  if (total > 0) {
+    const oldest = (await garmin.activities.list({ start: total - 1, limit: 1 }))[0] as { startTimeLocal?: unknown } | undefined;
+    const startDate = typeof oldest?.startTimeLocal === "string" ? oldest.startTimeLocal.slice(0, 10) : undefined;
+    if (startDate && validDate(startDate) && startDate <= today) {
+      return {
+        startDate,
+        source: "oldest-activity",
+        estimated: true,
+        reason: "Garmin exposes no account creation date; the earliest recorded activity bounds the import, and earlier history may exist.",
+      };
     }
-  } catch {
-    // Discovery is best effort; the default horizon still imports.
   }
   return {
     startDate: addDays(today, -(DEFAULT_HISTORY_DAYS - 1)),
@@ -506,9 +503,14 @@ export async function runGarminHistorySync(options: HistoryRequest): Promise<Syn
     };
   }
   const garmin = withRateLimits(options.garmin, options.onProgress, options.wait);
-  await requireVerifiedGarminAccount(options.db, options.user.id, garmin, now);
+  await requireVerifiedGarminAccount(options.db, options.user.id, garmin, now, dryRun);
 
-  const history = options.all ? await discoverGarminHistoryStart(garmin, today) : undefined;
+  const history = options.all ? await discoverGarminHistoryStart(garmin, today).catch((error: unknown) => {
+    const stop = providerStop(error, now);
+    if (!stop) throw error;
+    if (!dryRun) recordProviderStop(options.db, options.user.id, "sso", stop, now);
+    throw new GarminProviderStopError(stop);
+  }) : undefined;
   if (history) options.onProgress?.(`Garmin history boundary: ${history.startDate} (${history.source})`);
   const range = validateRange(history ? { startDate: history.startDate, endDate: today } : options.range!);
   const windows = chunkDateRange(range, options.chunkDays);

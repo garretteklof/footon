@@ -114,7 +114,7 @@ test("distinguishes stale credentials, failed jobs, and deferred cooldowns witho
   });
   recordProviderAuthenticated(authentication.db, "alice", "sso", new Date(now.getTime() + 60_000));
   expect(operation(getSyncStatus(authentication.ctx), "alice", "sso", "incremental")).toMatchObject({
-    credential: "verified", auth: "authenticated", state: "complete", blockedReason: null,
+    credential: "verified", auth: "authenticated", state: "never_attempted", blockedReason: null, lastAttemptAt: null,
   });
 
   const throttled = fixture();

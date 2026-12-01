@@ -39,7 +39,7 @@ export const syncClaims = sqliteTable("sync_claims", {
   primaryKey({ columns: [table.userId, table.provider] }),
 ]);
 
-/** A transactional mutex for short settings-file read/modify/write operations. */
+/** Kept for migration 0010 compatibility; settings now use SQLite BEGIN IMMEDIATE. */
 export const settingsMutations = sqliteTable("settings_mutations", {
   id: integer("id").primaryKey().notNull(),
   revision: integer("revision").notNull().default(0),

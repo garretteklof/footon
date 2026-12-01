@@ -306,7 +306,7 @@ test("history discovery is pinned once so a resumed job does not move its start 
   expect(client.calls.filter(call => call.dataset === "history-list")).toHaveLength(1);
 });
 
-test("a history rate-limit wait defers before overrunning the invocation deadline", async () => {
+test("a history rate-limit wait defers to Retry-After when it cannot fit the invocation deadline", async () => {
   const x = fixture([["alice", "101"]]);
   addJob(x.storage, "alice", "history", start.toISOString(), { historyStart: "2026-11-30", historyEnd: "2026-11-30" });
   const client = fake(101);
@@ -323,7 +323,8 @@ test("a history rate-limit wait defers before overrunning the invocation deadlin
   });
 
   expect(report.jobs[0]).toMatchObject({ status: "deferred" });
-  expect(report.jobs[0].error).toContain("budget exhausted");
+  expect(report.jobs[0]?.nextDueAt).toBe("2026-12-01T12:00:00.300Z");
+  expect(readProviderState(x.storage.db, "alice", "sso")?.cooldownUntil).toBe("2026-12-01T12:00:00.300Z");
   expect(waited).toEqual([100, 100]);
   expect(calls).toBe(3);
   expect(x.storage.sqlite.query("SELECT COUNT(*) AS count FROM sync_claims").get()).toEqual({ count: 0 });
@@ -363,4 +364,56 @@ test("configure opts an athlete in idempotently and queues history once with a p
     .toEqual({ next_due_at: "2026-12-01T12:00:00.000Z" });
   expect(configureSyncSchedule(x.ctx, "alice", { incrementalMinutes: 0 }).enabled).toEqual([]);
   expect(x.storage.sqlite.query("SELECT enabled FROM sync_jobs WHERE kind = 'incremental'").get()).toEqual({ enabled: 0 });
+});
+
+
+test("rechecks due work under the claim after another runner finishes it", async () => {
+  const x = fixture();
+  for (const id of ["alice", "bob"]) configureSyncSchedule(x.ctx, id, { incrementalMinutes: 30 });
+  const alice = fake(101), bob = fake(201);
+  let started!: () => void, release!: () => void;
+  const aliceStarted = new Promise<void>(resolve => { started = resolve; });
+  const aliceWait = new Promise<void>(resolve => { release = resolve; });
+  const first = runDueSync(x.ctx, { openClient: async athlete => {
+    if (athlete.id === "alice") { started(); await aliceWait; return alice.garmin; }
+    return bob.garmin;
+  } });
+  await aliceStarted;
+  try {
+    await runDueSync(x.ctx, { openClient: async () => bob.garmin });
+  } finally { release(); }
+  await first;
+  expect(bob.calls.filter(call => call.dataset === "activities")).toHaveLength(1);
+});
+
+test("refuses schedule edits while a run owns an athlete, without preventing another athlete's edits", () => {
+  const x = fixture();
+  expect(claimGarmin(x.storage.db, "alice", "active")).toBeDefined();
+  expect(() => configureSyncSchedule(x.ctx, "alice", { history: "all" })).toThrow("Another Footon Garmin command");
+  expect(configureSyncSchedule(x.ctx, "bob", { history: "all" }).historyQueued).toBe(true);
+});
+
+test("successful history is finished, not a recurring job a decade later", async () => {
+  const x = fixture([["alice", "101"]]);
+  const history = { startDate: "2026-11-30", endDate: "2026-11-30" };
+  configureSyncSchedule(x.ctx, "alice", { history });
+  const client = fake(101);
+  await runDueSync(x.ctx, { openClient: async () => client.garmin });
+  clock = new Date("2037-01-01T00:00:00.000Z");
+  expect((await runDueSync(x.ctx)).jobs).toEqual([]);
+  configureSyncSchedule(x.ctx, "alice", { history });
+  expect((await runDueSync(x.ctx, { openClient: async () => client.garmin })).jobs[0]?.status).toBe("complete");
+  expect(client.calls.filter(call => call.dataset === "activities")).toHaveLength(1);
+});
+
+
+test("throttled history discovery leaves the range unpinned and makes no dataset requests", async () => {
+  const x = fixture([["alice", "101"]]);
+  configureSyncSchedule(x.ctx, "alice", { history: "all" });
+  const client = fake(101);
+  client.garmin.activities.count = async () => { throw new GarminRateLimitError("fixture", 120); };
+  const report = await runDueSync(x.ctx, { openClient: async () => client.garmin });
+  expect(report.jobs[0]).toMatchObject({ status: "deferred", nextDueAt: "2026-12-01T12:02:00.000Z" });
+  expect(client.calls.map(call => call.dataset)).toEqual(["profile"]);
+  expect(x.storage.sqlite.query("SELECT history_start, history_end FROM sync_jobs").get()).toEqual({ history_start: null, history_end: null });
 });

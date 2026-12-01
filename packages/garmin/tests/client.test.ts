@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Garmin, GarminError, GarminHttpError, MemoryTokenStore, type Tokens } from "../src/index";
+import { Garmin, GarminError, GarminHttpError, GarminRateLimitError, MemoryTokenStore, type Tokens } from "../src/index";
 import { parseJsonResponse } from "../src/http/fetcher";
 
 function futureTokens(): Tokens {
@@ -89,4 +89,15 @@ describe("authenticated requests", () => {
       expect(error.url).not.toContain("must-not-appear");
     }
   });
+});
+
+
+test("authenticated HTTP throttling understands an HTTP-date Retry-After", async () => {
+  const fixtureFetch = (async (_input: string | URL | Request) => new Response("", {
+    status: 429, headers: { "Retry-After": new Date(Date.now() + 300_000).toUTCString() },
+  })) as typeof fetch;
+  const garmin = await authenticated(fixtureFetch);
+  const failure: unknown = await garmin.profile.get().catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(GarminRateLimitError);
+  expect((failure as GarminRateLimitError).retryAfter).toBeGreaterThan(290);
 });
