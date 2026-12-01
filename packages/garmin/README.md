@@ -56,6 +56,22 @@ await Promise.all([
 
 The client saves tokens after a successful sign-in. After MFA, `resumeLogin()` saves the tokens on the same `Garmin` instance. The client refreshes expiring access tokens before protected requests and saves rotated tokens.
 
+## Official Garmin Personal API
+
+`GarminPersonal` is an independent read-only client alongside `Garmin` (mobile SSO). It exchanges an API key for a bearer JWT at the official Personal API host, reuses it until shortly before expiry, and retries a GET once with a newly exchanged token following HTTP 401. It does not expose access tokens, follow redirects, or reuse SSO sessions. Pass a key from your local secret store; this package does not store it on disk.
+
+| Capability | Personal API | Import status |
+| --- | --- | --- |
+| Activity history | Same paginated search route and filters | Documented read adapter; no import until account binding is verified |
+| HRV and VO₂ max | Documented ranged endpoints | Read adapters; VO₂ max does not substitute for readiness or predictions |
+| Sleep | `dailySleepSummariesByDate`; `sleepTimeSeconds` | Different from the SSO response shape |
+| Daily heart rate | `v2/dailysummaries`; `heartRate.restingValue` can be the daily minimum instead of a dedicated resting reading | Not interchangeable with the SSO RHR series |
+| Weight | `weight/all` documents kilograms; the private adapter expects grams | Separate adapter; don't feed its values to the private normalizer |
+| Identity | `userprofile/settings` lacks the SSO profile ID; some data rows expose a profile PK | No documented cross-method identity mapping; no Footon binding |
+| Activity laps, zone time, weather; readiness and predictions | Required routes not in the Personal API catalog | SSO only; none are silently requested through SSO by `GarminPersonal` |
+
+Sources: [Garmin Swagger](https://developer.garmin.com/gc-developer-program/personal/swagger-docs/), [Personal API FAQ](https://developer.garmin.com/gc-developer-program/personal/personal-faq/), and [the official example client's token implementation](https://github.com/garmin/connect-personal-api-python/blob/958ef5883ba3b74f1b27a5c00dafc4e96351e723/src/garmin_personal_api/auth.py). Read adapters are checked against those contracts and offline fixtures; support for a specific athlete, history span, or identity is not inferred from a successful token exchange.
+
 ## Tokens and security
 
 `Garmin` uses `FileTokenStore` by default. It stores tokens in `~/.garmints/garmin_tokens.json`. On POSIX, `FileTokenStore` sets owner-only permissions for the file and directory. The store rejects symbolic links.

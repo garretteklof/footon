@@ -6,6 +6,7 @@ import { VITALS_METRICS, deleteManualObservation, getLatestObservation, getObser
 import { FileTokenStore } from "@footon/garmin";
 import { DEFAULT_ENRICH_LIMIT, MAX_ENRICH_LIMIT, SYNC_DATASETS, bindGarminAccount, enrichGarminActivities, getGarminBinding, getGarminEnrichment, requireGarminAccount, runGarminHistorySync, runGarminIncrementalSync, syncGarminMetrics } from "@footon/sync";
 import { authenticateGarmin, loadGarmin, withGarminLock } from "./garmin";
+import { authenticatePersonal, checkPersonal, clearPersonalKey, hasPersonalKey } from "./garmin-personal";
 import { activeAthlete, resolveCliAthlete, saveAthleteId, savedAthleteId, type AthleteContext } from "./athlete-context";
 
 export type Flags = Record<string, string | boolean | undefined>;
@@ -20,6 +21,10 @@ export type Command = {
   argument?: { name: string; description: string };
 };
 const field = (name: string, description: string, required = false, choices?: readonly string[]): Field => ({ name, description, required, choices });
+const garminMethod = field("method", "Garmin authentication method", false, ["sso", "personal"]);
+function requireSso(flags: Flags) {
+  if (flags.method === "personal") throw new Error("Garmin Personal API sync is not enabled: account binding and import compatibility are unverified. Run garmin personal-check, or explicitly use --method sso.");
+}
 const confirm: Field = { name: "yes", description: "Confirm this irreversible change", boolean: true };
 const dates = [field("from", "Start date (YYYY-MM-DD)", true), field("to", "End date (YYYY-MM-DD)", true)];
 const entry = field("entry", "Record ID", true);
@@ -153,7 +158,7 @@ export const commands: Command[] = [
   { ...cmd("doctor", "Check local readiness and optional integrations", [field("live","Verify a provider over the network",false,["fdc","garmin","final-surge"])], localDoctor), athlete: "diagnostic" },
   cmd("athlete add", "Create an athlete", [opts.id,{...opts.name,required:true},{...opts.tz,required:true}], f => withDb(true, db => {
     const id = need(f, "id");
-    if (existsSync(garminTokenPath(id)) || finalSurgeCredentials(loadSettings(), id)) {
+    if (existsSync(garminTokenPath(id)) || hasPersonalKey(garminTokenPath(id)) || finalSurgeCredentials(loadSettings(), id)) {
       throw new Error("Provider credentials already exist for this ID. Select a different ID or remove the leftover credentials before reusing it.");
     }
     return addAthlete(db, { id, name: need(f,"name"), timezone: need(f,"timezone") });
@@ -192,6 +197,7 @@ export const commands: Command[] = [
       try { saveSettings(settings); } catch { cleanupFailed.push("Final Surge credentials"); }
     }
     try { await tokens.clear(); } catch { cleanupFailed.push("Garmin token"); }
+    try { clearPersonalKey(garminTokenPath(u.id)); } catch { cleanupFailed.push("Garmin Personal API key"); }
     return cleanupFailed.length ? { ok: false, removed: true, cleanupFailed } : { removed: true };
   }),
   scoped("identity list", "List trusted BlueBubbles sender mappings", [], false, (db,u) => listSenderMappings(db,u.id)),
@@ -245,16 +251,20 @@ export const commands: Command[] = [
     const settings=loadSettings();settings.finalSurge[u.id]={email,password};saveSettings(settings);return {configured:true};
   }),
   scoped("provider final-surge clear", "Remove this athlete's Final Surge credentials", [confirm],false,(_db,u,f)=>{yes(f); const settings=loadSettings(); delete settings.finalSurge[u.id]; saveSettings(settings); return {configured:false};}),
-  scoped("garmin auth", "Authenticate Garmin into this athlete's token store", [{ name: "replace", description: "Replace the saved token after successful login", boolean: true }], false, (db, u, f, p) => authenticateGarmin(garminTokenPath(u.id),
+  scoped("garmin auth", "Set up Garmin SSO or a Personal API key", [garminMethod, { name: "replace", description: "Replace only the selected method after validation", boolean: true }], false, (db, u, f, p) => f.method === "personal"
+    ? authenticatePersonal(garminTokenPath(u.id), p, f.replace === true)
+    : authenticateGarmin(garminTokenPath(u.id),
     async () => ({ email: await credential("GARMIN_EMAIL", "Garmin email", p, false), password: await credential("GARMIN_PASSWORD", "Garmin password", p) }),
     { replace: f.replace === true, verify: getGarminBinding(db, u.id) ? g => requireGarminAccount(db, u.id, g) : undefined, askMfa: p ? () => p("Garmin verification code", true) : undefined },
   )),
-  scoped("garmin bind", "Verify and bind the saved Garmin account", [],true,async(db,u)=>{await bindGarminAccount(db,u,await loadGarmin(garminTokenPath(u.id),false));return {bound:true};}),
-  scoped("garmin backfill", "Import Garmin history in bounded windows", [
+  scoped("garmin personal-check", "Probe Personal API reads without syncing", dates, false, (_db,u,f) => checkPersonal(garminTokenPath(u.id), dateRange(f))),
+  scoped("garmin bind", "Verify and bind the saved Garmin SSO account", [garminMethod],true,async(db,u,f)=>{requireSso(f);await bindGarminAccount(db,u,await loadGarmin(garminTokenPath(u.id),false));return {bound:true};}),
+  scoped("garmin backfill", "Import Garmin history in bounded windows", [garminMethod,
     { ...field("from", "Start date (YYYY-MM-DD)") }, { ...field("to", "End date (YYYY-MM-DD)") },
     { name: "all", description: "Import the complete Garmin history", boolean: true },
     { name: "dry-run", description: "Preview without local writes", boolean: true },
   ], f=>!f["dry-run"], async (db,u,f,_prompt,progress) => {
+    requireSso(f);
     const all = f.all === true, from = value(f,"from"), to = value(f,"to");
     if (all && (from !== undefined || to !== undefined)) throw new Error("Choose --all or --from/--to, not both");
     if (!all && (from === undefined || to === undefined)) throw new Error("Provide --all or both --from and --to");
@@ -265,10 +275,11 @@ export const commands: Command[] = [
       return runGarminHistorySync({ db, user: u, garmin, dryRun, onProgress: progress, ...(all ? { all: true } : { range: dateRange(f) }) });
     });
   }),
-  scoped("garmin enrich", "Fetch Garmin laps, zone times, and weather for unenriched activities", [
+  scoped("garmin enrich", "Fetch Garmin laps, zone times, and weather for unenriched activities", [garminMethod,
     { ...field("from","Start date (YYYY-MM-DD)") }, { ...field("to","End date (YYYY-MM-DD)") },
     field("limit","Maximum activities (default 25)"),
   ], true, async (db,u,f,_prompt,progress) => {
+    requireSso(f);
     if ((value(f,"from") === undefined) !== (value(f,"to") === undefined)) throw new Error("Provide both --from and --to, or neither");
     const range = value(f,"from") === undefined ? undefined : dateRange(f);
     const tokenPath = garminTokenPath(u.id);
@@ -277,19 +288,21 @@ export const commands: Command[] = [
       return enrichGarminActivities({ db, user: u, garmin, limit: value(f,"limit") === undefined ? DEFAULT_ENRICH_LIMIT : integer(f,"limit",1,MAX_ENRICH_LIMIT), ...(range ? { range } : {}), onProgress: progress });
     });
   }),
-  scoped("garmin metrics", "Import Garmin VO2 max and training readiness", [field("days","Lookback days (default 7)")], true, async (db,u,f,_prompt,progress) => {
+  scoped("garmin metrics", "Import Garmin VO2 max and training readiness", [garminMethod, field("days","Lookback days (default 7)")], true, async (db,u,f,_prompt,progress) => {
+    requireSso(f);
     const tokenPath = garminTokenPath(u.id);
     return withGarminLock(tokenPath, async () => {
       const garmin = await loadGarmin(tokenPath, false);
       return syncGarminMetrics({ db, user: u, garmin, days: value(f,"days") === undefined ? 7 : integer(f,"days",1,3650), onProgress: progress });
     });
   }),
-  scoped("garmin sync", "Run incremental Garmin sync and enrich new activities", [
+  scoped("garmin sync", "Run incremental Garmin sync and enrich new activities", [garminMethod,
     field("days","Recent lookback days"),
     field("enrich-limit","Activities to enrich per run (default 25)"),
     {name:"no-enrich",description:"Skip activity detail enrichment",boolean:true},
     {name:"dry-run",description:"Preview without local writes",boolean:true},
   ],f=>!f["dry-run"],async(db,u,f,_prompt,progress)=>{
+    requireSso(f);
     const dryRun = f["dry-run"] === true;
     const tokenPath = garminTokenPath(u.id);
     return withGarminLock(tokenPath, async () => {

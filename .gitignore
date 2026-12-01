@@ -6,6 +6,8 @@ config.local.json
 garrett.json
 settings.json
 garmin_tokens.json
+personal-api.key
+personal-api.key.*.tmp
 __pycache__/
 **/data/
 **/*.sqlite

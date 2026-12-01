@@ -56,6 +56,20 @@ systemctl --user list-timers footon-sync.timer
 journalctl --user -u footon-sync.service -n 20
 ```
 
+## Garmin Personal API (read-only)
+
+Create a key once at [Garmin Connect → Personal API Key settings](https://connect.garmin.com/app/settings/personalApiToken): sign in to the intended account, accept Garmin’s terms, choose an expiration, and save the key when it appears. Garmin does not document a CLI key-creation endpoint. Enter the key only in Footon’s hidden prompt; do not pass it as an argument or paste it into chat.
+
+```sh
+footon garmin auth --athlete alex --method personal
+footon garmin personal-check --athlete alex --from 2026-11-01 --to 2026-11-07
+footon garmin auth --athlete alex --method personal --replace # rotate after browser key creation
+```
+
+`garmin auth` offers a method picker in a terminal; use `--method sso` to skip it. Keys are stored separately per athlete in an owner-only `personal-api.key` file next to the SSO token file. A failed key replacement leaves both existing credentials intact. The client obtains and renews bearer tokens using the key; it does not persist those short-lived tokens. An expired or revoked key requires browser-generated replacement.
+
+`personal-check` reports endpoint status and record counts for up to seven dates. It does not return records or account IDs, create a binding, or write import data. Existing bind, sync, backfill, enrich, and metrics operations still require SSO; `--method personal` fails explicitly rather than falling back. See the [Garmin package compatibility notes](../packages/garmin/README.md#official-garmin-personal-api).
+
 ## Active athlete
 
 ```sh

@@ -75,3 +75,5 @@ export type {
     WorkoutExercise,
 } from "./workouts/builder";
 export type { WeightScaleFields } from "./util/fit";
+
+export { GarminPersonal, GarminPersonalError } from "./personal";

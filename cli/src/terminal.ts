@@ -11,6 +11,13 @@ class Cancelled extends Error {}
 const take = <T>(v: T): Exclude<T, symbol> => { if (typeof v === "symbol") throw new Cancelled(); return v as Exclude<T, symbol>; };
 const prompt: Prompt = async (message, secret) => take(await (secret ? ui.password({ message, validate: v => v?.trim() ? undefined : "Required" }) : ui.text({ message, validate: v => v?.trim() ? undefined : "Required" })));
 
+function selectGarminMethod() {
+  return ui.select({ message: "Garmin authentication method", options: [
+    { value: "sso", label: "Garmin Connect sign-in (SSO)", hint: "supports existing sync" },
+    { value: "personal", label: "Garmin Personal API key", hint: "read-only compatibility check" },
+  ] });
+}
+
 function parse(argv: string[]) {
   if (argv[0] === "--json") argv = [...argv.slice(1), "--json"];
   const flagAt = argv.findIndex(x => x.startsWith("-"));
@@ -107,6 +114,8 @@ async function interactiveCommand(command: Command) {
       const picked = take(await ui.confirm({ message: field.description, initialValue: false }));
       if (!picked && field.name === "yes") throw new Cancelled();
       flags[field.name] = picked;
+    } else if (command.name === "garmin auth" && field.name === "method") {
+      flags.method = take(await selectGarminMethod());
     } else if (field.choices) {
       flags[field.name] = take(await ui.autocomplete({ message: field.description, options: [
         ...(!field.required ? [{ value: "", label: "Skip" }] : []), ...field.choices.map(choice => ({ value: choice, label: choice })),
@@ -125,7 +134,7 @@ async function interactiveCommand(command: Command) {
   }
   if (command.name === "athlete edit" && flags.name === undefined && flags.timezone === undefined && flags.background === undefined && flags.preferences === undefined) return;
   if (command.athlete === "diagnostic" && (flags.live === "garmin" || flags.live === "final-surge")) await pickIfNeeded(flags);
-  const remote = /^(training plan|food (search|log)|garmin (bind|sync|backfill|enrich|metrics))$/.test(command.name) || !!flags.live;
+  const remote = /^(training plan|food (search|log)|garmin (bind|sync|backfill|enrich|metrics|personal-check))$/.test(command.name) || !!flags.live;
   const progress = remote ? ui.spinner() : undefined;
   progress?.start("Contacting provider");
   try {
@@ -217,8 +226,12 @@ export async function main(argv: string[]) {
       if (!tty() || json) throw new Error("Supply an athlete ID when running without interactive prompts: footon athlete use ID");
       request.values[request.command.argument.name] = await chooseAthlete();
     }
+    checkFields(request.command, request.values);
+    if (request.command.name === "garmin auth" && request.values.method === undefined && tty() && !json) {
+      request.values.method = take(await selectGarminMethod());
+    }
     let selected: AthleteContext | undefined;
-    const spinner = !json && tty() && /^(training plan|food (search|log)|garmin (bind|sync|backfill|enrich|metrics))$/.test(request.command.name) ? ui.spinner() : undefined;
+    const spinner = !json && tty() && /^(training plan|food (search|log)|garmin (bind|sync|backfill|enrich|metrics|personal-check))$/.test(request.command.name) ? ui.spinner() : undefined;
     spinner?.start("Contacting provider");
     let result: unknown;
     try {

@@ -371,3 +371,20 @@ test("Garmin auth reports a sanitized exchange failure and preserves the athlete
   }
   for (const id of ["emily", "other"]) expect(readFileSync(join(home, "garmin", id, "garmin_tokens.json"), "utf8")).toBe(JSON.stringify(tokens));
 });
+
+
+test("Garmin Personal API is explicit and cannot use or fall back to SSO sync", () => {
+  const { call } = fixture({ GARMIN_EMAIL: "not-used@example.test", GARMIN_PASSWORD: "not-used" });
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  const auth = call("garmin", "auth", "--method", "personal", "--json");
+  expect(auth.code).toBe(1);
+  expect(auth.stderr).toContain("hidden terminal prompt");
+  expect(auth.stderr).toContain("connect.garmin.com/app/settings/personalApiToken");
+  for (const args of [["sync"], ["bind"], ["backfill", "--all"], ["enrich"], ["metrics"]]) {
+    const result = call("garmin", ...args, "--method", "personal", "--json");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Personal API sync is not enabled");
+  }
+  expect(call("garmin", "personal-check", "--from", "2026-01-01", "--to", "2026-01-02", "--json").stderr).toContain("No saved Garmin Personal API key");
+});

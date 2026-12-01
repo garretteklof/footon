@@ -18,10 +18,10 @@ for key in ("CI", "FOOTON_DB_PATH", "NO_COLOR"):
     base_env.pop(key, None)
 
 
-def interactive(home, steps, args=(), *, columns=100, no_color=False):
+def interactive(home, steps, args=(), *, columns=100, no_color=False, extra_env=None, exit_code=0):
     master, slave = pty.openpty()
     termios.tcsetwinsize(slave, (24, columns))
-    env = dict(base_env, FOOTON_HOME=home)
+    env = dict(base_env, FOOTON_HOME=home, **(extra_env or {}))
     if no_color:
         env["NO_COLOR"] = ""
     proc = subprocess.Popen([*executable, *args], stdin=slave, stdout=slave, stderr=slave,
@@ -43,7 +43,7 @@ def interactive(home, steps, args=(), *, columns=100, no_color=False):
                     raise AssertionError(f"Terminal exited before {marker!r}: {captured.decode(errors='replace')[-3000:]}") from error
             if keys:
                 os.write(master, keys)
-        assert proc.wait(timeout=5) == 0, captured.decode(errors="replace")
+        assert proc.wait(timeout=5) == exit_code, captured.decode(errors="replace")
         while select.select([master], [], [], 0)[0]:
             try:
                 captured.extend(os.read(master, 4096))
@@ -115,3 +115,48 @@ with tempfile.TemporaryDirectory(prefix="footon-pty-onboard-") as home:
     stale_menu = interactive(home, [("Main menu", b"\x03")], no_color=True)
     assert not sgr.search(stale_menu), repr([stale_menu[max(0, m.start()-14):m.end()+22] for m in sgr.finditer(stale_menu)])
 print("PTY onboarding and cancellation passed")
+
+with tempfile.TemporaryDirectory(prefix="footon-pty-personal-") as home:
+    env = dict(base_env, FOOTON_HOME=home)
+    subprocess.run([*executable, "init", "--json"], env=env, check=True, capture_output=True)
+    subprocess.run([*executable, "athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"], env=env, check=True, capture_output=True)
+    directory = Path(home) / "garmin" / "alex"
+    directory.mkdir(parents=True, mode=0o700)
+    sso = directory / "garmin_tokens.json"
+    sso.write_text(json.dumps({"access_token":"fixture-access","refresh_token":"fixture-refresh","client_id":"fixture","expires_at":2147483647}))
+    sso.chmod(0o600)
+    before = sso.read_bytes()
+    mock = Path(home) / "mock-personal.ts"
+    mock.write_text("""globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname !== 'personal.connectapi.garmin.com') throw new Error('Unexpected host');
+      const header = new Headers(init?.headers).get('authorization');
+      if (url.pathname.endsWith('/token')) {
+        if (header !== 'ApiKey synthetic-personal-key') return new Response('provider echo secret', { status: 403 });
+        return new Response('e30.' + Buffer.from(JSON.stringify({ exp: Date.now() / 1000 + 3600 })).toString('base64url') + '.fixture');
+      }
+      if (url.pathname.endsWith('/settings')) return Response.json({displayName:'private-fixture-name'});
+      if (url.pathname.includes('/hrv/')) return Response.json({hrvSummaries:[]});
+      if (url.pathname.endsWith('/dailysummaries')) return Response.json({data:[{userProfilePk:123456}]});
+      return Response.json([]);
+    };""")
+    injected = {"BUN_OPTIONS": f"--preload={mock}"}
+    text = interactive(home, [
+        ("Garmin authentication method", b"\x1b[B\r"),
+        ("Garmin Personal API key", b"synthetic-personal-key\r"),
+    ], ("garmin", "auth", "--athlete", "alex"), extra_env=injected, columns=120)
+    key = directory / "personal-api.key"
+    assert key.read_text().strip() == "synthetic-personal-key" and key.stat().st_mode & 0o777 == 0o600
+    assert "synthetic-personal-key" not in text and sso.read_bytes() == before
+    text = interactive(home, [("Garmin Personal API key", b"invalid-fixture-key\r")],
+                       ("garmin", "auth", "--athlete", "alex", "--method", "personal", "--replace"), extra_env=injected, exit_code=1, columns=120)
+    assert "HTTP 403" in text and "provider echo secret" not in text and "invalid-fixture-key" not in text
+    assert key.read_text().strip() == "synthetic-personal-key" and sso.read_bytes() == before
+    status = subprocess.check_output([*executable,"garmin","auth","--method","sso","--json"], env=env, text=True)
+    assert json.loads(status)["status"] == "saved_token_exists" and key.exists()
+    text = subprocess.check_output([*executable,"garmin","personal-check","--from","2026-01-01","--to","2026-01-02","--json"], env=dict(env, **injected), text=True)
+    result = json.loads(text)
+    assert result["ok"] and not result["syncEnabled"] and result["accountBinding"] == "unverified"
+    assert result["endpoints"]["dailySummaries"]["records"] == 1 and "private-fixture-name" not in text and "123456" not in text
+    subprocess.run([*executable,"athlete","remove","--athlete","alex","--yes","--json"], env=env, check=True, capture_output=True)
+    assert not key.exists() and not sso.exists()
