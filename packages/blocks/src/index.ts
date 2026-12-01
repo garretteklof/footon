@@ -9,5 +9,9 @@ export { readLatestRunningInput, readRunningInput, readRunningInputs } from "./t
 export type { AnalyticsComponent, AnalyticsDetail, RunningActivity, RunningInput, RunningInputRange } from "./training-inputs";
 export { RUNNING_TREND_WARMUP_DAYS, summarizeRunningTrends } from "./training-trends";
 export type { RunningRollingAnchor, RunningTrendBucket, RunningTrendBucketResult, RunningTrendRange, RunningTrends, RunningVolume } from "./training-trends";
+export { describeWorkout, summarizeIntensity } from "./workout-analysis";
+export type { IntensityAxis, IntensityScheme, IntensitySummary, IntensityZone, WorkoutDescription, WorkoutRole, WorkoutSegment } from "./workout-analysis";
+export { buildRunningBaseline, compareRunningWorkouts, rankSimilarWorkouts } from "./workout-comparison";
+export type { RunningBaseline, RunningHeartRateSummary, RunningPaceSummary, SimilarWorkout, SimilarWorkouts, WorkoutComparison } from "./workout-comparison";
 export type { TrainingUser, Workout } from "./types";
 
