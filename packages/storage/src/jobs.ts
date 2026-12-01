@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, exists, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { FootonDb } from "./client";
 import { syncClaims, syncJobs, type JobKind, type SyncClaim, type SyncJob } from "./job-schema";
 
@@ -7,6 +7,8 @@ const GARMIN = "garmin";
 export type JobKey = { userId: string; provider: string; method: string; kind: JobKind };
 export type JobOutcome = {
   status: "complete" | "partial" | "failed" | "empty" | "deferred";
+  /** A controlled reason for deferral; storage does not choose retry policy. */
+  deferredBy?: "auth" | "binding" | "throttle" | "transient" | "cooldown" | "budget";
   /** Chosen by the caller; storage never computes a retry schedule. */
   nextDueAt: string;
   /** Sanitized by the caller before it reaches durable state. */
@@ -32,6 +34,20 @@ export function listDueJobs(db: FootonDb, now: string | Date, limit = 100): Sync
   )).orderBy(
     asc(syncJobs.nextDueAt), asc(syncJobs.userId), asc(syncJobs.provider), asc(syncJobs.method), asc(syncJobs.kind),
   ).limit(limit).all();
+}
+
+/** Makes enabled auth/binding-deferred SSO jobs due after a successful account repair. */
+export function wakeDeferredGarminJobs(db: FootonDb, athleteId: string, now: string | Date) {
+  const at = typeof now === "string" ? now : now.toISOString();
+  return db.update(syncJobs).set({ nextDueAt: at, updatedAt: at, lastOutcome: null, lastError: null }).where(and(
+    eq(syncJobs.userId, athleteId),
+    eq(syncJobs.provider, GARMIN),
+    eq(syncJobs.method, "sso"),
+    eq(syncJobs.enabled, true),
+    eq(syncJobs.lastOutcome, "deferred"),
+    inArray(syncJobs.lastError, ["deferred:auth", "deferred:binding"]),
+    gt(syncJobs.nextDueAt, at),
+  )).returning({ userId: syncJobs.userId }).all().length;
 }
 
 export function claimGarmin(db: FootonDb, athleteId: string, owner: string): SyncClaim | undefined {
@@ -116,7 +132,7 @@ export function finishJob(db: FootonDb, key: JobKey, owner: string, outcome: Job
     lastAttemptAt: at,
     lastSuccessAt: outcome.status === "complete" || outcome.status === "empty" ? at : sql`${syncJobs.lastSuccessAt}`,
     lastOutcome: outcome.status,
-    lastError: outcome.error ?? null,
+    lastError: outcome.status === "deferred" && outcome.deferredBy ? `deferred:${outcome.deferredBy}` : outcome.error ?? null,
     updatedAt: at,
   }).where(and(
     eq(syncJobs.userId, key.userId), eq(syncJobs.provider, key.provider), eq(syncJobs.method, key.method), eq(syncJobs.kind, key.kind),

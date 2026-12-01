@@ -9,6 +9,7 @@ import {
   pinHistoryRange,
   releaseGarmin,
   syncJobs,
+  wakeDeferredGarminJobs,
   type Athlete,
   type JobKind,
   type JobOutcome,
@@ -175,7 +176,7 @@ function stopOutcome(stop: ProviderStop, job: SyncJob, now: Date): JobOutcome {
   const next = stop.kind === "throttle" && stop.retryAfter
     ? stop.retryAfter
     : stop.kind === "transient" ? retryDue(job, now) : new Date(now.getTime() + BLOCKED_RECHECK_MS).toISOString();
-  return { status: "deferred", nextDueAt: next, error: stop.message };
+  return { status: "deferred", deferredBy: stop.kind, nextDueAt: next, error: stop.message };
 }
 
 function persistObservedStop(ctx: AppContext, job: SyncJob, error: unknown, stop: ProviderStop, now: Date) {
@@ -353,6 +354,11 @@ export async function runDueSync(ctx: AppContext, options: RunDueOptions = {}): 
     });
   }
   return { startedAt: startedAt.toISOString(), deadline: deadline.toISOString(), considered: due.length, jobs, stoppedBy };
+}
+
+/** Resumes deferred jobs after the operator successfully repairs SSO credentials or binding. */
+export function resumeDeferredGarminJobs(ctx: AppContext, athleteId: string) {
+  return wakeDeferredGarminJobs(ctx.db, athleteId, ctx.now());
 }
 
 function minutes(value: number) {

@@ -454,6 +454,21 @@ test("sync configure persists explicit per-athlete policy and status is offline"
   expect(existsSync(join(home, "garmin", "alex", "garmin_tokens.json"))).toBe(false);
 });
 
+test("sync status human output summarizes operations, schedules, coverage, and backlog", () => {
+  const { call } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  success(call("sync", "configure", "--athlete", "alex", "--incremental-minutes", "60", "--json"));
+
+  const result = call("sync", "status", "--athlete", "alex");
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("SSO capabilities:");
+  expect(result.stdout).toContain("Coverage:");
+  expect(result.stdout).toContain("Backlog:");
+  expect(result.stdout.length).toBeLessThan(2_000);
+});
+
+
 test("sync status diagnoses a held claim and explicit recovery refuses the live owner", () => {
   const { home, call } = fixture();
   success(call("init", "--json"));

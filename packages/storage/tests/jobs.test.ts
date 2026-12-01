@@ -9,7 +9,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { addAthlete } from "../src/athletes";
 import { migrateDatabase, migrateStorage, openStorage, type StorageConnection } from "../src/client";
-import { claimGarmin, finishJob, getGarminClaim, listDueJobs, recoverDeadGarminClaim, releaseGarmin } from "../src/jobs";
+import { claimGarmin, finishJob, getGarminClaim, listDueJobs, recoverDeadGarminClaim, releaseGarmin, wakeDeferredGarminJobs } from "../src/jobs";
 import { syncClaims, syncJobs, type JobKind } from "../src/job-schema";
 
 const directories: string[] = [];
@@ -50,6 +50,27 @@ test("listDueJobs returns enabled due policy rows in deterministic due order", (
   } finally { storage.close(); }
 });
 
+test("credential repair wakes only authentication and binding deferrals and clears stale outcome", () => {
+  const path = join(temporaryDirectory(), "resume.sqlite");
+  migrateStorage(path);
+  const storage = openStorage(path);
+  try {
+    addAthlete(storage.db, { id: "a", name: "A", timezone: "UTC" });
+    addAthlete(storage.db, { id: "b", name: "B", timezone: "UTC" });
+    const future = "2026-01-01T01:00:00.000Z";
+    addJob(storage, { userId: "a", kind: "incremental", nextDueAt: future, lastOutcome: "deferred", lastError: "deferred:auth" });
+    addJob(storage, { userId: "a", kind: "metrics", nextDueAt: future, lastOutcome: "deferred", lastError: "deferred:binding" });
+    addJob(storage, { userId: "a", kind: "history", nextDueAt: future, lastOutcome: "deferred", lastError: "deferred:throttle" });
+    addJob(storage, { userId: "b", kind: "incremental", nextDueAt: future, lastOutcome: "deferred", lastError: "deferred:auth" });
+
+    expect(wakeDeferredGarminJobs(storage.db, "a", now)).toBe(2);
+    expect(storage.sqlite.query("SELECT kind,last_outcome,last_error,next_due_at FROM sync_jobs WHERE user_id='a' ORDER BY kind").all()).toEqual([
+      { kind: "history", last_outcome: "deferred", last_error: "deferred:throttle", next_due_at: future },
+      { kind: "incremental", last_outcome: null, last_error: null, next_due_at: now },
+      { kind: "metrics", last_outcome: null, last_error: null, next_due_at: now },
+    ]);
+  } finally { storage.close(); }
+});
 test("two connections competing for one athlete claim produce exactly one winner", () => {
   const path = join(temporaryDirectory(), "claims.sqlite");
   migrateStorage(path);

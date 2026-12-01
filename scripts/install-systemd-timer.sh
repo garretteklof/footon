@@ -107,4 +107,5 @@ mv -f -- "$service_tmp" "$service_file"
 mv -f -- "$timer_tmp" "$timer_file"
 systemctl --user daemon-reload
 echo "installed inactive: $timer_file"
+echo "if legacy footon-sync.timer is active, run 'systemctl --user disable --now footon-sync.timer' before enabling this timer; keep the old unit files for rollback"
 echo "enable explicitly with: systemctl --user enable --now $timer"

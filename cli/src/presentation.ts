@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Athlete } from "@footon/storage";
 import type { ActivityDetail, CompletedActivity } from "@footon/blocks";
+import type { SyncStatus } from "@footon/app";
 import type { SyncReport } from "@footon/sync";
 import type { AthleteContext } from "./athlete-context";
 import { commands, type Command } from "./commands";
@@ -379,6 +380,28 @@ function metricsBody(result: unknown, columns: number) {
   ].map(line => block(line, columns)).join("\n");
 }
 
+function syncStatusBody(result: SyncStatus, columns: number) {
+  if (!result.athletes.length) return block("No athletes configured.", columns);
+  return result.athletes.map(status => {
+    const operations = (method: "sso" | "personal") => status.operations
+      .filter(operation => operation.method === method && operation.supported)
+      .map(operation => `${operation.operation}: ${operation.state}${operation.due ? " (due)" : ""}${operation.blockedReason ? ` [${operation.blockedReason}]` : ""}`)
+      .join(" · ");
+    const coverage = Object.values(status.coverage.datasets);
+    const lines = [
+      `${status.athlete.name} (${status.athlete.id}) · ${status.athlete.timezone}`,
+      `SSO capabilities: ${operations("sso")}`,
+      `Personal capabilities: ${operations("personal")} · imports unsupported`,
+      `Claim: ${status.claim ? `PID ${status.claim.pid} ${status.claim.pidStatus} since ${status.claim.acquiredAt}` : "none"}`,
+      `Schedules: ${status.schedule.length ? status.schedule.map(job => `${job.kind} ${!job.enabled ? "off" : job.due ? "due" : `next ${job.nextDueAt}`}${job.lastOutcome ? ` · ${job.lastOutcome}` : ""}`).join("; ") : "none"}`,
+      `Enrichment: ${status.enrichment.status} · ${count(status.enrichment.backlog)} queued${status.enrichment.deferredUntil ? ` · deferred until ${status.enrichment.deferredUntil}` : ""}${status.enrichment.hasError ? " · prior error" : ""}`,
+      `Coverage: ${status.coverage.range.startDate} to ${status.coverage.range.endDate} · ${coverage.filter(dataset => dataset.observed).length}/${coverage.length} datasets observed · ${count(status.backlog.uncoveredDatasetDays)} uncovered dataset-days · ${coverage.filter(dataset => dataset.partial).length} partial`,
+      `Backlog: ${count(status.backlog.uncoveredDatasetDays)} uncovered dataset-days · ${count(status.backlog.enrichment)} enrichment items`,
+    ];
+    return lines.map(line => block(line, columns)).join("\n");
+  }).join("\n\n");
+}
+
 export function resultBody(command: Command, result: unknown, columns: number, options: ViewOptions = {}) {
   if (/^athlete (use|current|clear)$/.test(command.name)) {
     const selection = result as { active: Athlete | null; staleId?: string };
@@ -387,6 +410,7 @@ export function resultBody(command: Command, result: unknown, columns: number, o
   if (command.name === "training list") return trainingBody(result, columns, options);
   if (command.name === "training summary") return summaryBody(result, columns, options.units ?? "metric");
   if (command.name === "training detail") return detailBody(result, columns, options.units ?? "metric");
+  if (command.name === "sync status") return syncStatusBody(result as SyncStatus, columns);
   if (command.name === "garmin enrich") return enrichBody(result, columns);
   if (command.name === "garmin metrics") return metricsBody(result, columns);
   if (command.name === "garmin backfill") return historyBody(result as SyncReport, columns);

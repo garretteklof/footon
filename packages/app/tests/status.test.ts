@@ -6,6 +6,7 @@ import { addAthlete, garminTokenPath, migrateDatabase, openStorage, type Storage
 import { recordProviderAuthenticated, recordProviderStop } from "@footon/sync";
 import type { AppContext } from "../src/garmin-capabilities";
 import { getSyncStatus, type SyncStatus } from "../src/status";
+import { configureSyncSchedule } from "../src/run-due";
 
 const homes: string[] = [];
 const connections: StorageConnection[] = [];
@@ -169,6 +170,32 @@ test("separates absent from zero observations and reports partial coverage and b
     status: "unattempted", observed: false, emptyObservation: false, complete: false, partial: false,
   });
   expect(athlete.backlog.uncoveredDatasetDays).toBe(24);
+});
+
+test("expired provider cooldown is not reported as blocking work", () => {
+  const x = fixture();
+  recordProviderStop(x.db, "alice", "sso", {
+    kind: "throttle", message: "Garmin is rate limiting this account", retryAfter: "2026-12-01T11:59:00.000Z",
+  }, now);
+
+  expect(operation(getSyncStatus(x.ctx), "alice", "sso", "incremental")).toMatchObject({
+    auth: "rate_limited", cooldownUntil: null, state: "never_attempted", blockedReason: null,
+  });
+});
+
+test("re-queued completed history is shown as due", () => {
+  const x = fixture();
+  addJob(x, {
+    kind: "history", cadence: null, nextDueAt: "2036-12-01T12:00:00.000Z",
+    lastAttemptAt: "2026-11-30T00:00:00.000Z", lastSuccessAt: "2026-11-30T00:00:00.000Z",
+    lastOutcome: "complete", historyStart: "2020-01-01", historyEnd: "2026-11-30",
+  });
+
+  configureSyncSchedule(x.ctx, "alice", { history: { startDate: "2025-01-01", endDate: "2026-12-01" } });
+
+  expect(operation(getSyncStatus(x.ctx), "alice", "sso", "history")).toMatchObject({
+    state: "due", due: true, nextDueAt: iso,
+  });
 });
 
 test("includes schedule state, due times, and partial outcomes", () => {

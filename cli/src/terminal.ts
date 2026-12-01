@@ -231,7 +231,7 @@ export async function main(argv: string[]) {
       request.values.method = take(await selectGarminMethod());
     }
     let selected: AthleteContext | undefined;
-    const spinner = !json && tty() && /^(training plan|food (search|log)|garmin (bind|sync|backfill|enrich|metrics|personal-check))$/.test(request.command.name) ? ui.spinner() : undefined;
+    const spinner = !json && tty() && /^(training plan|food (search|log)|sync run-due|garmin (bind|sync|backfill|enrich|metrics|personal-check))$/.test(request.command.name) ? ui.spinner() : undefined;
     spinner?.start("Contacting provider");
     let result: unknown;
     try {

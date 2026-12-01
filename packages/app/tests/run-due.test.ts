@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { GarminRateLimitError } from "@footon/garmin";
 import { addAthlete, claimGarmin, garminTokenPath, migrateDatabase, openStorage, syncJobs, type StorageConnection } from "@footon/storage";
-import { readProviderState, recordProviderStop } from "@footon/sync";
-import { configureSyncSchedule, runDueSync, type RunnerClient } from "../src/run-due";
+import { readProviderState, recordProviderAuthenticated, recordProviderStop } from "@footon/sync";
+import { configureSyncSchedule, resumeDeferredGarminJobs, runDueSync, type RunnerClient } from "../src/run-due";
 
 const homes: string[] = [];
 const connections: StorageConnection[] = [];
@@ -124,6 +124,11 @@ test("one athlete's auth failure is deferred without any provider call while the
   expect(clients.alice.calls.length).toBeGreaterThan(0);
   expect(clients.bob.calls).toEqual([]);
   expect(report.jobs[1].nextDueAt).toBe("2026-12-01T13:00:00.000Z");
+  expect(x.storage.sqlite.query("SELECT last_error FROM sync_jobs WHERE user_id='bob'").get()).toEqual({ last_error: "deferred:auth" });
+  recordProviderAuthenticated(x.storage.db, "bob", "sso", start);
+  expect(resumeDeferredGarminJobs(x.ctx, "bob")).toBe(1);
+  expect(x.storage.sqlite.query("SELECT last_outcome,last_error,next_due_at FROM sync_jobs WHERE user_id='bob'").get())
+    .toEqual({ last_outcome: null, last_error: null, next_due_at: start.toISOString() });
 });
 
 test("a binding stop from the initial account probe is persisted and suppresses later provider calls", async () => {
@@ -170,6 +175,10 @@ test("a live cooldown defers one athlete exactly until Retry-After and resumes a
   const first = await runDueSync(x.ctx, { openClient });
   expect(first.jobs[1]).toMatchObject({ userId: "bob", status: "deferred", nextDueAt: until });
   expect(clients.bob.calls).toEqual([]);
+  expect(x.storage.sqlite.query("SELECT last_error FROM sync_jobs WHERE user_id='bob'").get()).toEqual({ last_error: "deferred:throttle" });
+  recordProviderAuthenticated(x.storage.db, "bob", "sso", start);
+  expect(resumeDeferredGarminJobs(x.ctx, "bob")).toBe(0);
+  expect(x.storage.sqlite.query("SELECT next_due_at FROM sync_jobs WHERE user_id='bob'").get()).toEqual({ next_due_at: until });
 
   clock = new Date(until);
   const second = await runDueSync(x.ctx, { openClient });

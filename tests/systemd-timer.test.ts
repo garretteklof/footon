@@ -48,6 +48,7 @@ test("refuses a second database under one credential home and never starts or en
   });
   const first = run(join(root, "first.sqlite"));
   expect(first.exitCode, first.stderr.toString()).toBe(0);
+  expect(first.stdout.toString()).toContain("systemctl --user disable --now footon-sync.timer");
   const second = run(join(root, "second.sqlite"));
   expect(second.exitCode).toBe(1);
   expect(second.stderr.toString()).toContain("different database");

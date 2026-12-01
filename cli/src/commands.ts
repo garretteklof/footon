@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { addAthlete, addSenderMapping, databaseHealth, finalSurgeCredentials, garminTokenPath, getSyncFreshness, listAthletes, listSenderMappings, loadSettings, migrateStorage, openStorage, openStorageReadOnly, recoverDeadGarminClaim, removeAthlete, removeSenderMapping, resolveDatabasePath, resolveFootonHome, selectAthlete, updateAthlete, type Athlete, type FootonDb } from "@footon/storage";
-import { createFoodClient, configureSyncSchedule, getSyncStatus, getTrainingEvidence, getTrainingPlan, requireGarminCapability, runDueSync, updateAppSettings, type AppContext } from "@footon/app";
+import { createFoodClient, configureSyncSchedule, getSyncStatus, getTrainingEvidence, getTrainingPlan, requireGarminCapability, resumeDeferredGarminJobs, runDueSync, updateAppSettings, type AppContext } from "@footon/app";
 import { ACTIVITY_TYPES, checkFinalSurge, countCompletedActivities, getActivityDetail, getAthleteProfile, getCompletedActivities, getCompletedActivity, getLatestCompletedActivity, recordCompletedActivity, setAthleteProfile, summarizeTrainingRange, type AthleteProfileInput } from "@footon/blocks";
 import { dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
 import { VITALS_METRICS, deleteManualObservation, getLatestObservation, getObservations, observationInputSchema, recordObservation, summarizeVitals, updateManualObservation } from "@footon/vitals";
@@ -271,7 +271,10 @@ export const commands: Command[] = [
           async () => ({ email: await credential("GARMIN_EMAIL", "Garmin email", p, false), password: await credential("GARMIN_PASSWORD", "Garmin password", p) }),
           { replace: f.replace === true, verify: getGarminBinding(db, u.id) ? g => requireGarminAccount(db, u.id, g) : undefined, askMfa: p ? () => p("Garmin verification code", true) : undefined },
         );
-      if (result.status === "authenticated") recordProviderAuthenticated(db, u.id, method, new Date());
+      if (result.status === "authenticated") {
+        recordProviderAuthenticated(db, u.id, method, new Date());
+        if (method === "sso") resumeDeferredGarminJobs(appContext(db), u.id);
+      }
       return result;
     });
   }),
@@ -285,6 +288,7 @@ export const commands: Command[] = [
       requireGarminCapability(appContext(db), u.id, "sso", "bind");
       await bindGarminAccount(db, u, await loadGarmin(garminTokenPath(u.id), false));
       recordProviderAuthenticated(db, u.id, "sso", new Date());
+      resumeDeferredGarminJobs(appContext(db), u.id);
       return { bound: true };
     });
   }),

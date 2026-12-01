@@ -5,6 +5,6 @@ export { garminCapabilities, GarminCapabilityError, requireGarminCapability } fr
 export type { GarminCapability, GarminOperation } from "./garmin-capabilities";
 export { getSyncStatus } from "./status";
 export type { SyncAthleteStatus, SyncCoverageStatus, SyncOperationStatus, SyncScheduleStatus, SyncStatus } from "./status";
-export { configureSyncSchedule, runDueSync } from "./run-due";
+export { configureSyncSchedule, resumeDeferredGarminJobs, runDueSync } from "./run-due";
 export type { RunDueJobReport, RunDueOptions, RunDueReport, ScheduleOptions } from "./run-due";
 export { updateAppSettings } from "./settings";

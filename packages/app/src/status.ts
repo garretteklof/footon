@@ -121,7 +121,6 @@ function operationState(
   }
   if (capability.auth === "auth_failed") return { state: "blocked", blockedReason: "auth_failed" };
   if (capability.auth === "binding_failed") return { state: "blocked", blockedReason: "binding_failed" };
-  if (capability.auth === "rate_limited") return { state: "blocked", blockedReason: "rate_limited" };
   if (capability.method === "sso" && IMPORT_OPERATIONS.has(capability.operation) && capability.binding !== "bound") {
     return { state: "blocked", blockedReason: "not_bound" };
   }
@@ -135,7 +134,9 @@ function operationState(
   }
   if (!job.enabled) return { state: "disabled", blockedReason: "disabled" };
   if (job.kind === "history" && (job.lastOutcome === "complete" || job.lastOutcome === "empty")) {
-    return { state: "complete", blockedReason: null };
+    return job.nextDueAt <= now
+      ? { state: "due", blockedReason: null }
+      : { state: "complete", blockedReason: null };
   }
   if (job.lastOutcome === "deferred" && job.nextDueAt > now) return { state: "deferred", blockedReason: "deferred" };
   if (job.lastOutcome === "failed") return { state: "failed", blockedReason: "last_failure" };
