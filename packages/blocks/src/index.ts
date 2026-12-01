@@ -5,5 +5,9 @@ export { ACTIVITY_TYPES, completedActivityInputSchema, countCompletedActivities,
 export type { CompletedActivity, CompletedActivityInput, CompletedActivityRange, ImportedActivityResult } from "./activities";
 export { activityDetailInputSchema, countActivitiesAwaitingDetail, getActivitiesAwaitingDetail, getActivityDetail, saveActivityDetail } from "./activity-details";
 export type { ActivityDetail, ActivityDetailInput, ActivityLap, ActivityWeather, ActivityZones } from "./activity-details";
+export { readLatestRunningInput, readRunningInput, readRunningInputs } from "./training-inputs";
+export type { AnalyticsComponent, AnalyticsDetail, RunningActivity, RunningInput, RunningInputRange } from "./training-inputs";
+export { RUNNING_TREND_WARMUP_DAYS, summarizeRunningTrends } from "./training-trends";
+export type { RunningRollingAnchor, RunningTrendBucket, RunningTrendBucketResult, RunningTrendRange, RunningTrends, RunningVolume } from "./training-trends";
 export type { TrainingUser, Workout } from "./types";
 

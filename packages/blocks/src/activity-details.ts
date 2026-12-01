@@ -4,7 +4,7 @@ import * as z from "zod/v4";
 import { activityDetails, completedActivities } from "./db/athlete-schema";
 import { completedActivityFromRow, getCompletedActivity, type CompletedActivity } from "./activities";
 
-const lapSchema = z.object({
+export const activityLapSchema = z.object({
   index: z.number().int().positive(),
   distanceMeters: z.number().finite().nonnegative(),
   durationSeconds: z.number().finite().nonnegative(),
@@ -18,13 +18,21 @@ const lapSchema = z.object({
   maxPowerWatts: z.number().finite().nonnegative().optional(),
 }).strict();
 
-const zoneSchema = z.object({
+export const activityZoneSchema = z.object({
   zone: z.number().int().min(1).max(20),
   seconds: z.number().finite().nonnegative(),
   lowBoundary: z.number().finite().nonnegative().optional(),
 }).strict();
 
-const weatherSchema = z.object({
+export const activityZoneArraySchema = z.array(activityZoneSchema).max(20);
+export const activityLapsSchema = z.array(activityLapSchema).max(500);
+
+export const activityZonesSchema = z.object({
+  heartRate: activityZoneArraySchema,
+  power: activityZoneArraySchema,
+}).strict();
+
+export const activityWeatherSchema = z.object({
   temperatureC: z.number().finite(),
   apparentTemperatureC: z.number().finite().optional(),
   dewPointC: z.number().finite().optional(),
@@ -37,17 +45,14 @@ const weatherSchema = z.object({
 }).strict();
 
 export const activityDetailInputSchema = z.object({
-  laps: z.array(lapSchema).max(500),
-  zones: z.object({
-    heartRate: z.array(zoneSchema).max(20),
-    power: z.array(zoneSchema).max(20),
-  }).strict(),
-  weather: weatherSchema.nullable(),
+  laps: activityLapsSchema,
+  zones: activityZonesSchema,
+  weather: activityWeatherSchema.nullable(),
 }).strict();
 
-export type ActivityLap = z.infer<typeof lapSchema>;
-export type ActivityZones = z.infer<typeof activityDetailInputSchema>["zones"];
-export type ActivityWeather = z.infer<typeof weatherSchema>;
+export type ActivityLap = z.infer<typeof activityLapSchema>;
+export type ActivityZones = z.infer<typeof activityZonesSchema>;
+export type ActivityWeather = z.infer<typeof activityWeatherSchema>;
 export type ActivityDetailInput = z.infer<typeof activityDetailInputSchema>;
 export type ActivityDetail = ActivityDetailInput & { activityId: string; enrichedAt: string };
 
