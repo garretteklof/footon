@@ -1,3 +1,9 @@
+export { analyzeWorkout, compareWorkouts, findSimilarWorkouts, getTrainingTrends } from "./training-intelligence";
+export type {
+  AnalyzeWorkoutQuery, CompareWorkoutsQuery, FindSimilarWorkoutsQuery, PublicRun, PublicWeather, QueryCoverage,
+  SimilarWorkoutsResult, TrainingTrends, TrainingTrendsQuery, UnsupportedWorkout, WorkoutAnalysis,
+  WorkoutAnalysisResult, WorkoutComparisonResult,
+} from "./training-intelligence";
 export { createFoodClient, getTrainingEvidence, getTrainingPlan } from "./workflows";
 export type { AppContext, TrainingPlanQuery } from "./workflows";
 export {
