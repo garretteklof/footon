@@ -9,6 +9,7 @@ export default defineConfig({
     "../vitals/src/db/schema.ts",
     "./src/schema.ts",
     "./src/sync-schema.ts",
+    "./src/job-schema.ts",
   ],
   out: "./drizzle",
 });

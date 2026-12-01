@@ -18,6 +18,7 @@
     "@clack/prompts": "1.9.0",
     "@footon/storage": "workspace:*",
     "@footon/blocks": "workspace:*",
+    "@footon/app": "workspace:*",
     "@footon/fuel": "workspace:*",
     "@footon/vitals": "workspace:*",
     "@footon/garmin": "workspace:*",

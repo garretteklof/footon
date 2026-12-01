@@ -5,12 +5,20 @@ import {
   type ActivityDetailInput,
   type ActivityLap,
 } from "@footon/blocks";
-import { GarminRateLimitError } from "@footon/garmin";
 import type { Garmin } from "@footon/garmin";
 import { and, eq } from "drizzle-orm";
 import { syncState, type Athlete, type FootonDb, type SyncOutcome } from "@footon/storage";
-import { requireGarminAccount } from "./account";
-import { retryRateLimited, sleepMs, type Wait } from "./retry";
+import {
+  activeProviderStop,
+  providerStop,
+  recordProviderAuthenticated,
+  recordProviderStop,
+  requireVerifiedGarminAccount,
+  retryRateLimited,
+  sleepMs,
+  type ProviderStop,
+  type Wait,
+} from "./retry";
 
 export type GarminEnrichClient = {
   profile: {
@@ -31,6 +39,8 @@ export type EnrichmentReport = {
   status: "complete" | "partial" | "failed" | "deferred";
   deferredUntil: string | null;
   issues: EnrichmentIssue[];
+  /** An account-level provider outcome that stopped this run; record outcomes stay separate. */
+  stop?: ProviderStop;
 };
 
 export type EnrichmentRequest = {
@@ -53,7 +63,6 @@ const DEFAULT_PACE_MS = 400;
 /** Cooldown after a throttle that outlived the retry budget. */
 const MIN_DEFER_MS = 60_000;
 const DEFAULT_DEFER_MS = 15 * 60_000;
-const MAX_DEFER_MS = 60 * 60_000;
 const ENRICHMENT_DATASET = "activity_detail";
 const MPH_TO_KPH = 1.609344;
 
@@ -181,8 +190,16 @@ export async function enrichGarminActivities(request: EnrichmentRequest): Promis
     report.deferredUntil = previous.deferredUntil;
     return report;
   }
+  const cooldown = activeProviderStop(request.db, request.user.id, "sso", now);
+  if (cooldown) {
+    report.deferred = backlog;
+    report.status = "deferred";
+    report.deferredUntil = cooldown.retryAfter;
+    report.stop = cooldown;
+    return report;
+  }
 
-  await requireGarminAccount(request.db, request.user.id, request.garmin);
+  await requireVerifiedGarminAccount(request.db, request.user.id, request.garmin, now);
   const queue = getActivitiesAwaitingDetail(request.db, request.user.id, limit, request.range);
   report.requested = queue.length;
   if (!queue.length) {
@@ -193,10 +210,20 @@ export async function enrichGarminActivities(request: EnrichmentRequest): Promis
   const call = <T>(work: () => Promise<T>) => retryRateLimited(work, request.onProgress, wait);
   // Requests run one at a time with a pause, never in parallel against one account.
   const pace = async () => { if (paceMs > 0) await wait(paceMs); };
-  const measurementSystem = await call(() => request.garmin.profile.measurementSystem()).catch(() => undefined);
+  let measurementSystem: string | undefined;
   let throttledUntil: string | null = null;
+  try { measurementSystem = await call(() => request.garmin.profile.measurementSystem()); }
+  catch (error) {
+    const stop = providerStop(error, now);
+    // A settings failure is only ignorable when it is a record-level error.
+    if (stop) {
+      report.stop = stop;
+      report.issues.push({ activityId: "profile", reason: stop.message });
+      throttledUntil = stop.kind === "throttle" ? stop.retryAfter : null;
+    }
+  }
 
-  for (const activity of queue) {
+  for (const activity of report.stop ? [] : queue) {
     const garminId = activity.sourceKey?.startsWith("garmin:activity:") ? activity.sourceKey.slice("garmin:activity:".length) : undefined;
     if (!garminId) {
       report.failed++;
@@ -216,11 +243,21 @@ export async function enrichGarminActivities(request: EnrichmentRequest): Promis
       saveActivityDetail(request.db, request.user.id, activity.id, normalizeActivityDetail({ splits, heartRateZones, powerZones, weather }, measurementSystem));
       report.enriched++;
     } catch (error) {
-      if (error instanceof GarminRateLimitError) {
-        // Retries are exhausted: stop the batch instead of hammering the account.
-        const deferMs = Math.min(Math.max((error.retryAfter ?? DEFAULT_DEFER_MS / 1000) * 1000, MIN_DEFER_MS), MAX_DEFER_MS);
-        throttledUntil = new Date(now.getTime() + deferMs).toISOString();
-        report.issues.push({ activityId: activity.id, reason: `Garmin kept throttling; enrichment paused until ${throttledUntil}` });
+      const stop = providerStop(error, now);
+      if (stop) {
+        report.stop = stop;
+        if (stop.kind === "throttle") {
+          // Retries are exhausted: stop the batch instead of hammering the account.
+          const providerUntil = stop.retryAfter ? Date.parse(stop.retryAfter) : NaN;
+          const deferUntil = Math.max(
+            Number.isFinite(providerUntil) ? providerUntil : now.getTime() + DEFAULT_DEFER_MS,
+            now.getTime() + MIN_DEFER_MS,
+          );
+          throttledUntil = new Date(deferUntil).toISOString();
+          report.issues.push({ activityId: activity.id, reason: `Garmin kept throttling; enrichment paused until ${throttledUntil}` });
+        } else {
+          report.issues.push({ activityId: activity.id, reason: stop.message });
+        }
         break;
       }
       report.failed++;
@@ -238,10 +275,12 @@ export async function enrichGarminActivities(request: EnrichmentRequest): Promis
     finalStatus = report.remaining === 0 ? "complete" : report.enriched ? "partial" : "failed";
   }
   report.status = finalStatus;
+  if (report.stop) recordProviderStop(request.db, request.user.id, "sso", { ...report.stop, retryAfter: throttledUntil }, now);
+  else if (report.remaining === 0) recordProviderAuthenticated(request.db, request.user.id, "sso", now);
   writeEnrichmentState(request.db, request.user.id, now, {
     status: finalStatus,
     deferredUntil: throttledUntil,
-    error: throttledUntil ? "Garmin rate limit; enrichment paused until the cooldown ends" : null,
+    error: throttledUntil ? "Garmin rate limit; enrichment paused until the cooldown ends" : (report.stop?.message ?? null),
   });
   return report;
 }

@@ -58,7 +58,7 @@ async function host(two = true) {
   try {
     await rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } });
     await child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
-    return { rpc, databasePath, configPath, close,
+    return { rpc, databasePath, configPath, home: directory, close,
       call: (name: string, args: unknown, senderId?: string) => rpc("tools/call", {
         name, arguments: args,
         ...(senderId ? { _meta: { "com.hermarium/trusted-sender": { platform: "bluebubbles", chatType: "dm", senderId } } } : {}),
@@ -162,6 +162,19 @@ test("training evidence is bounded, deterministic, and scoped to the trusted sen
     const week = value(await h.call("get_weekly_training_summary", { weekOf: "2026-10-20" }, alex));
     expect(week).toMatchObject({ ...range, runs: 2, runDays: 2, elapsedSeconds: 3000, knownDistanceMeters: 4000, runsWithDistance: 1 });
     expect(week.garminSync.activities).toMatchObject({ status: "unattempted", uncovered: [range] });
+
+    // The CLI training-week command must report the same evidence from the same database.
+    const cli = Bun.spawnSync([process.execPath, "--no-env-file", fileURLToPath(new URL("../../cli/src/index.ts", import.meta.url)),
+      "training", "week", "--athlete", "alex", "--week-of", "2026-10-20", "--json"], {
+      env: { ...process.env, FOOTON_HOME: h.home, FOOTON_DB_PATH: h.databasePath },
+      stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    expect(cli.stderr.toString(), cli.stdout.toString()).toBe("");
+    const { garminSync, ...mcpWeek } = week;
+    const cliResult: unknown = JSON.parse(cli.stdout.toString());
+    const { garmin, ...cliWeek } = cliResult as Record<string, unknown>;
+    expect(cliWeek).toEqual(mcpWeek);
+    expect(garmin).toEqual(garminSync.activities);
   } finally { await h.close(); }
 }, 10000);
 

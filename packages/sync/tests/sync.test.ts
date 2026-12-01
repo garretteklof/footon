@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { getCompletedActivities } from "@footon/blocks";
+import { GarminAuthError } from "@footon/garmin";
 import { getSyncFreshness, migrateDatabase, openStorage, syncAttempts, syncState, addAthlete, type StorageConnection } from "@footon/storage";
 import { getObservations } from "@footon/vitals";
 import { bindGarminAccount } from "../src/account";
 import { getIncrementalRange, runGarminIncrementalSync, runGarminSync, type GarminSyncClient } from "../src/sync";
+import { readProviderState } from "../src/retry";
 
 const connections: StorageConnection[] = [];
 afterEach(() => { for (const connection of connections.splice(0)) connection.close(); });
@@ -137,7 +139,7 @@ test("a different token for a bound athlete is rejected before requesting or rec
   await expect(runGarminSync({ db: x.db, user: x.users[0], garmin: source.garmin, range })).rejects.toThrow("does not match");
   expect(source.calls).toEqual([]);
   expect(getCompletedActivities(x.db, "alice", range)).toEqual([]);
-  expect(x.db.select().from(syncState).all()).toEqual([]);
+  expect(x.db.select().from(syncState).all()).toMatchObject([{ dataset: "provider:sso", status: "failed", lastError: "binding" }]);
 });
 
 test("binding is idempotent and refuses to reassign a profile or replace a binding", async () => {
@@ -228,6 +230,21 @@ test("an endpoint error stops later requests and does not leak the error body", 
   expect(report.outcomes.sleep_duration).toBe("unattempted");
   expect(report.datasets.sleep_duration.failed).toBe(0);
   expect(source.calls.some(call => call.startsWith("sleep:"))).toBe(false);
+  expect(report.stop).toBeUndefined();
   expect(JSON.stringify(report)).not.toContain("token-value");
   expect(JSON.stringify(report)).not.toContain("full response payload");
+});
+
+test("terminal authentication errors stop the account and expose only a typed stop", async () => {
+  const x = fixture();
+  const source = fakeGarmin();
+  source.garmin.wellness.hrvRange = async () => { throw new GarminAuthError("provider secret and token-value"); };
+  const report = await runGarminSync({ db: x.db, user: x.users[0], garmin: source.garmin, range, now: new Date("2026-10-20T20:00:00Z") });
+
+  expect(report.stop).toEqual({ kind: "auth", message: expect.any(String), retryAfter: null });
+  expect(report.outcomes.sleep_duration).toBe("unattempted");
+  expect(source.calls.some(call => call.startsWith("sleep:"))).toBe(false);
+  expect(readProviderState(x.db, "alice", "sso")).toMatchObject({ outcome: "auth", cooldownUntil: null });
+  expect(JSON.stringify(report)).not.toContain("provider secret");
+  expect(JSON.stringify(report)).not.toContain("token-value");
 });

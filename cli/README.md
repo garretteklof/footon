@@ -47,14 +47,19 @@ footon training detail --id <activity> --units imperial
 
 `garmin sync` runs the incremental import and then one bounded enrichment batch, so recent activities gain detail on the same run and older ones are picked up batch by batch. `--enrich-limit` changes the batch size (default 25, max 200) and `--no-enrich` imports only. If Garmin keeps throttling, the run stops, records a cooldown, and later runs stay quiet until it ends instead of retrying blindly. Only one Garmin command runs per athlete at a time.
 
-For unattended use, install the user timer with the athlete ID and canonical state directory; it does not depend on Hermes running:
+Recurring work is opt-in per athlete and lives in SQLite; the systemd timer is one bounded application-level tick, not one unit per athlete. Configure the jobs and history you want, inspect them offline, then install the timer inactive:
 
 ```sh
-./scripts/install-systemd-timer.sh garrett            # every 30 minutes
-./scripts/install-systemd-timer.sh garrett 15min
-systemctl --user list-timers footon-sync.timer
-journalctl --user -u footon-sync.service -n 20
+footon sync configure --athlete alex --incremental-minutes 60 --enrichment-minutes 0 --metrics-minutes 0
+footon sync configure --athlete alex --all          # finite history discovery, not a repeating job
+footon sync status --athlete alex --json
+footon sync recover-claim --athlete alex          # dead owner PID only; live/uncertain claims are refused
+footon sync run-due --json                          # at most eight jobs; eight-minute budget
+./scripts/install-systemd-timer.sh --render          # print unit text; no systemd changes
+./scripts/install-systemd-timer.sh                   # write user units; stays inactive
 ```
+
+Only explicitly provided cadence options create or update recurring jobs; omitted options leave existing schedules unchanged, and `0` disables that job. A history-only `--all` or `--from DATE --to DATE` request never opts into recurring work. History is pinned and resumes from coverage. Installation refuses to point the same credential home at a second database. To enable the generated unit, use the exact command printed by the installer. It runs `sync run-due` without an athlete literal; no service is started or enabled by the installer.
 
 ## Garmin Personal API (read-only)
 

@@ -131,16 +131,27 @@ test("retries rate limits with Retry-After and reports exhausted retries without
 
   const y = fixture();
   const exhausted = fakeHistory({ rateLimit: { times: 99, retryAfter: 3600 } });
+  const waitsBefore = waits.length;
   const failed = await runGarminHistorySync({
     db: y.db, user: y.users[0], garmin: exhausted.garmin, all: true, now, chunkDays: 15,
     wait: async ms => { waits.push(ms); },
   });
   expect(failed.outcomes.activities).toBe("failed");
-  expect(failed.issues.some(issue => issue.dataset === "activities" && issue.reason.includes("Garmin request failed"))).toBe(true);
-  // Each of the three windows gets one attempt plus three bounded retries, and every wait is capped at 60s.
-  expect(exhausted.calls.filter(call => call.dataset === "activities")).toHaveLength(12);
-  expect(waits.slice(1)).toEqual(Array(9).fill(60_000));
-  expect(failed.outcomes.body_weight).toBe("complete");
+  expect(failed.stop).toEqual({ kind: "throttle", message: expect.any(String), retryAfter: "2024-07-10T13:00:00.000Z" });
+  // A long Retry-After defers the account instead of waiting or retrying earlier.
+  expect(waits).toHaveLength(waitsBefore);
+  expect(exhausted.calls.filter(call => call.dataset === "activities")).toHaveLength(1);
+  expect(exhausted.calls.some(call => call.dataset === "body_weight")).toBe(false);
+  expect(failed.outcomes.body_weight).toBe("unattempted");
+
+  // The provider-level cooldown makes the next run contact nothing.
+  const before = exhausted.calls.length;
+  const cooled = await runGarminHistorySync({
+    db: y.db, user: y.users[0], garmin: exhausted.garmin, all: true, now: new Date("2024-07-10T12:30:00Z"), chunkDays: 15,
+  });
+  expect(exhausted.calls).toHaveLength(before);
+  expect(cooled.stop).toMatchObject({ kind: "throttle", retryAfter: "2024-07-10T13:00:00.000Z" });
+  expect(cooled.outcomes.activities).toBe("unattempted");
 });
 
 test("falls back to a bounded default horizon when Garmin reports no activities", async () => {
@@ -171,6 +182,30 @@ test("rejects an explicit range without endpoints and bounds each chunk", () => 
   expect(chunkDateRange({ startDate: "2024-01-01", endDate: "2024-03-15" }, 30).map(window => window.endDate))
     .toEqual(["2024-01-30", "2024-02-29", "2024-03-15"]);
   expect(() => chunkDateRange({ startDate: "2024-03-15", endDate: "2024-01-01" })).toThrow("start date must not be after end date");
+});
+
+test("a mid-history throttle preserves completed windows and resumes from them", async () => {
+  const x = fixture();
+  const source = fakeHistory();
+  const original = source.garmin.activities.listByDate;
+  let activityCalls = 0;
+  source.garmin.activities.listByDate = async (start, end) => {
+    if (++activityCalls === 2) throw new GarminRateLimitError("rate limited", 3600);
+    return original(start, end);
+  };
+  const first = await runGarminHistorySync({ db: x.db, user: x.users[0], garmin: source.garmin, all: true, now, chunkDays: 15 });
+
+  expect(first.stop).toMatchObject({ kind: "throttle", retryAfter: "2024-07-10T13:00:00.000Z" });
+  expect(first.windows?.queried).toBe(2);
+  expect(first.coverage?.activities).toMatchObject({ queriedFrom: "2024-06-05", queriedTo: "2024-06-19" });
+
+  const resumedSource = fakeHistory();
+  const resumed = await runGarminHistorySync({
+    db: x.db, user: x.users[0], garmin: resumedSource.garmin, all: true, now: new Date("2024-07-10T14:00:00Z"), chunkDays: 15,
+  });
+  expect(resumed.stop).toBeUndefined();
+  expect(resumed.windows).toEqual({ total: 3, queried: 2, skipped: 1 });
+  expect(resumedSource.calls.some(call => call.dataset === "activities" && call.start === "2024-06-05")).toBe(false);
 });
 
 test("counts overlapping queried windows once", async () => {

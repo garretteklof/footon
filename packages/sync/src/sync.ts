@@ -13,9 +13,18 @@ import {
   type ObservationInput,
 } from "@footon/vitals";
 import type { Athlete } from "@footon/storage";
-import { requireGarminAccount } from "./account";
 import { addDays, localDateAt, validDate } from "./dates";
-import { retryRateLimited, sleepMs, type Wait } from "./retry";
+import {
+  activeProviderStop,
+  providerStop,
+  recordProviderAuthenticated,
+  recordProviderStop,
+  requireVerifiedGarminAccount,
+  retryRateLimited,
+  sleepMs,
+  type ProviderStop,
+  type Wait,
+} from "./retry";
 import {
   normalizeActivity,
   normalizeHrvRange,
@@ -72,6 +81,8 @@ export type SyncReport = {
   windows?: { total: number; queried: number; skipped: number };
   coverage?: Record<SyncDataset, DatasetCoverage>;
   limitations?: string[];
+  /** An account-level provider outcome that stopped this run; dataset outcomes stay separate. */
+  stop?: ProviderStop;
 };
 
 type SyncRequest = {
@@ -183,7 +194,6 @@ function recordIssue(dataset: SyncDataset, reference: string, reason: string, co
 export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
   const range = validateRange(request.range);
   if (!request.user.id.trim()) throw new Error("A Footon user ID is required");
-  await requireGarminAccount(request.db, request.user.id, request.garmin);
   const dryRun = request.dryRun ?? false;
   const now = request.now ?? new Date();
   const report: SyncReport = {
@@ -195,6 +205,10 @@ export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
     totals: emptyCounts(),
     issues: [],
   };
+  // A known cooldown makes zero provider calls, including the binding probe.
+  const cooldown = activeProviderStop(request.db, request.user.id, "sso", now);
+  if (cooldown) { report.stop = cooldown; return report; }
+  await requireVerifiedGarminAccount(request.db, request.user.id, request.garmin, now);
   const existingRange = localRange(range);
   const wanted = new Set<SyncDataset>(request.datasets ?? SYNC_DATASETS);
   const knownActivities = dryRun ? getCompletedActivities(request.db, request.user.id, existingRange) : [];
@@ -207,13 +221,20 @@ export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
     let normalized: Normalized<CompletedActivityInput | ObservationInput>[] = [];
     const attempted = !stopAfterRequestError;
     if (!attempted) {
-      stateIssue = { dataset, reference: "request", reason: "Not requested after an earlier Garmin endpoint error" };
+      stateIssue = { dataset, reference: "request", reason: report.stop ? "Not requested after an account-level provider stop" : "Not requested after an earlier Garmin endpoint error" };
       report.issues.push(stateIssue);
     } else {
       try {
         normalized = normalize(await fetch());
       } catch (error) {
-        stateIssue = recordIssue(dataset, "request", genericRequestError(error), counts, report.issues);
+        const stop = providerStop(error, now);
+        if (stop) {
+          report.stop ??= stop;
+          if (!dryRun) recordProviderStop(request.db, request.user.id, "sso", stop, now);
+          stateIssue = recordIssue(dataset, "request", stop.message, counts, report.issues);
+        } else {
+          stateIssue = recordIssue(dataset, "request", genericRequestError(error), counts, report.issues);
+        }
         stopAfterRequestError = true;
       }
     }
@@ -293,6 +314,7 @@ export async function runGarminSync(request: SyncRequest): Promise<SyncReport> {
   for (const dataset of SYNC_DATASETS) {
     for (const key of Object.keys(report.totals) as (keyof SyncCounts)[]) report.totals[key] += report.datasets[dataset][key];
   }
+  if (!dryRun && !report.stop) recordProviderAuthenticated(request.db, request.user.id, "sso", now);
   return report;
 }
 
@@ -467,14 +489,29 @@ export async function runGarminHistorySync(options: HistoryRequest): Promise<Syn
   if (!options.all && !options.range) throw new Error("Provide --all or an explicit date range");
   const now = options.now ?? new Date();
   const today = localDateAt(now, options.user.timezone);
+  const dryRun = options.dryRun ?? false;
+  // A known cooldown makes zero provider calls, including discovery.
+  const cooldown = activeProviderStop(options.db, options.user.id, "sso", now);
+  if (cooldown) {
+    return {
+      provider: "garmin",
+      range: options.range ?? { startDate: today, endDate: today },
+      dryRun,
+      datasets: Object.fromEntries(SYNC_DATASETS.map(dataset => [dataset, emptyCounts()])) as Record<SyncDataset, SyncCounts>,
+      outcomes: Object.fromEntries(SYNC_DATASETS.map(dataset => [dataset, "unattempted"])) as Record<SyncDataset, SyncOutcome>,
+      totals: emptyCounts(),
+      issues: [],
+      windows: { total: 0, queried: 0, skipped: 0 },
+      stop: cooldown,
+    };
+  }
   const garmin = withRateLimits(options.garmin, options.onProgress, options.wait);
-  await requireGarminAccount(options.db, options.user.id, garmin);
+  await requireVerifiedGarminAccount(options.db, options.user.id, garmin, now);
 
   const history = options.all ? await discoverGarminHistoryStart(garmin, today) : undefined;
   if (history) options.onProgress?.(`Garmin history boundary: ${history.startDate} (${history.source})`);
   const range = validateRange(history ? { startDate: history.startDate, endDate: today } : options.range!);
   const windows = chunkDateRange(range, options.chunkDays);
-  const dryRun = options.dryRun ?? false;
   const windowStats = { total: windows.length, queried: 0, skipped: 0 };
   const report: SyncReport = {
     provider: "garmin",
@@ -489,7 +526,7 @@ export async function runGarminHistorySync(options: HistoryRequest): Promise<Syn
   };
   const requested = new Set<SyncDataset>();
 
-  for (const [index, window] of windows.entries()) {
+  windows: for (const [index, window] of windows.entries()) {
     let queried = false;
     for (const dataset of SYNC_DATASETS) {
       for (const gap of getUncoveredSyncRanges(getSyncWindows(options.db, options.user.id, "garmin", dataset, window), window)) {
@@ -501,7 +538,19 @@ export async function runGarminHistorySync(options: HistoryRequest): Promise<Syn
           const counts = report.datasets[dataset];
           for (const key of Object.keys(counts) as (keyof SyncCounts)[]) counts[key] += part.datasets[dataset][key];
           report.issues.push(...part.issues);
+          if (part.stop) {
+            report.stop = part.stop;
+            windowStats.queried++;
+            break windows;
+          }
         } catch (error) {
+          const stop = providerStop(error, now);
+          if (stop) {
+            report.stop = stop;
+            if (!dryRun) recordProviderStop(options.db, options.user.id, "sso", stop, now);
+            windowStats.queried++;
+            break windows;
+          }
           report.datasets[dataset].failed++;
           report.issues.push({ dataset, reference: `${gap.startDate}/${gap.endDate}`, reason: genericRequestError(error) });
         }

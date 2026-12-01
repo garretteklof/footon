@@ -1,46 +1,22 @@
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { closeSync, openSync, readSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { stdin, stderr } from "node:process";
 import type { Readable, Writable } from "node:stream";
 import { Garmin, FileTokenStore, GarminLoginError, MemoryTokenStore } from "@footon/garmin";
+import { claimGarmin, releaseGarmin, type FootonDb } from "@footon/storage";
 
 type MfaInput = Readable & { isTTY?: boolean };
 
-function holder(lockPath: string): { alive: boolean; pid?: number } {
-  try {
-    const { pid } = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown };
-    if (typeof pid !== "number") return { alive: false };
-    try { process.kill(pid, 0); return { alive: true, pid }; }
-    catch (error) { return { alive: (error as NodeJS.ErrnoException).code === "EPERM", pid }; }
-  } catch {
-    // A partial write is only worth waiting on while it is fresh.
-    try { return { alive: Date.now() - statSync(lockPath).mtimeMs < 60_000 }; } catch { return { alive: false }; }
-  }
-}
-
 /**
- * One Garmin job per athlete: overlapping timer and manual runs would double
- * provider traffic and interleave token refreshes. Stale locks from a dead
- * process are reclaimed.
+ * One atomic claim per athlete for every mutable Garmin operation, manual or
+ * scheduled: overlapping runs would double provider traffic and interleave
+ * token refreshes.
  */
-export async function withGarminLock<T>(tokenPath: string, work: () => Promise<T>): Promise<T> {
-  const directory = dirname(tokenPath);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const lockPath = join(directory, "sync.lock");
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const fd = openSync(lockPath, "wx");
-      try { writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() })); } finally { closeSync(fd); }
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt > 1) throw error;
-      const current = holder(lockPath);
-      if (current.alive) throw new Error(`Another Footon Garmin command is running for this athlete${current.pid ? ` (pid ${current.pid})` : ""}; retry when it finishes`);
-      rmSync(lockPath, { force: true });
-    }
-  }
-  try { return await work(); } finally { rmSync(lockPath, { force: true }); }
+export async function withGarminClaim<T>(db: FootonDb, athleteId: string, work: () => Promise<T>): Promise<T> {
+  const owner = `${process.pid}:${randomUUID()}`;
+  if (!claimGarmin(db, athleteId, owner)) throw new Error("Another Footon Garmin command is running for this athlete; retry when it finishes");
+  try { return await work(); } finally { releaseGarmin(db, athleteId, owner); }
 }
 
 function readFromControllingTerminal(output: Writable): string {

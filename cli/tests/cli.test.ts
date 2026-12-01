@@ -1,3 +1,4 @@
+import { claimGarmin, openStorage, releaseGarmin } from "@footon/storage";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -22,9 +23,18 @@ function fixture(credentials: Record<string, string> = {}) {
 }
 function success(result: ReturnType<ReturnType<typeof fixture>["call"]>): unknown {
   expect(result.stderr, result.stdout).toBe("");
-  expect(result.code).toBe(0);
+  expect(result.code, result.stderr || result.stdout).toBe(0);
   return JSON.parse(result.stdout) as unknown;
 }
+
+test("food search reports missing credentials before opening or creating a database", () => {
+  const { home, call } = fixture();
+  const result = call("food", "search", "--query", "oats", "--json");
+
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("USDA FoodData Central is not configured");
+  expect(existsSync(join(home, "foot.sqlite"))).toBe(false);
+});
 
 test("single athlete onboarding needs no settings, provider, or messaging identity", () => {
   const { home, call } = fixture();
@@ -260,6 +270,21 @@ test("a failed athlete deletion preserves both providers' credentials", () => {
   success(call(...add));
 });
 
+test("athlete removal refuses to race an active Garmin operation", () => {
+  const { home, call } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  const storage = openStorage(join(home, "foot.sqlite")), owner = `${process.pid}:test-removal`;
+  expect(claimGarmin(storage.db, "alex", owner)).toBeDefined();
+  storage.close();
+  const removal = call("athlete", "remove", "--yes", "--json");
+  expect(removal.code).toBe(1);
+  expect(removal.stderr).toContain("Another Footon Garmin command is running");
+  expect(success(call("athlete", "show", "--json"))).toMatchObject({ id: "alex" });
+  const verification = openStorage(join(home, "foot.sqlite"));
+  expect(releaseGarmin(verification.db, "alex", owner)).toBe(true);
+  verification.close();
+});
 
 test("help lists immediate children and only applicable command flags", () => {
   const { call } = fixture({ COLUMNS: "48", NO_COLOR: "" });
@@ -387,4 +412,71 @@ test("Garmin Personal API is explicit and cannot use or fall back to SSO sync", 
     expect(result.stderr).toContain("Personal API sync is not enabled");
   }
   expect(call("garmin", "personal-check", "--from", "2026-01-01", "--to", "2026-01-02", "--json").stderr).toContain("No saved Garmin Personal API key");
+});
+
+test("USDA food edits stay offline and optional while lookups require configured credentials", () => {
+  const { home, call } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  const entryId = crypto.randomUUID();
+  const db = new Database(join(home, "foot.sqlite"));
+  try {
+    db.query("INSERT INTO food_logs VALUES (?,?,?,?,?,?,?)").run(entryId, "alex", 9, "Apple", 100, "2026-10-20T15:00:00.000Z",
+      JSON.stringify({ caloriesKcal: 100, proteinG: 5, carbohydratesG: 20, fatG: 1, fiberG: 3, sodiumMg: 0 }));
+  } finally { db.close(); }
+
+  expect(success(call("food", "edit", "--entry", entryId, "--grams", "150", "--json"))).toMatchObject({ success: true, entry: { quantityG: 150 } });
+  const offlineReplacement = call("food", "edit", "--entry", entryId, "--grams", "120", "--fdc-id", "10", "--json");
+  expect(offlineReplacement.code).toBe(1);
+  expect(JSON.parse(offlineReplacement.stdout)).toMatchObject({ success: false, error: { code: "food_lookup_failed" } });
+
+  const log = call("food", "log", "--fdc-id", "9", "--grams", "100", "--json");
+  expect(log.code).toBe(1);
+  expect(log.stderr).toContain("USDA FoodData Central is not configured");
+  expect(call("food", "search", "--query", "oats", "--json").stderr).toContain("USDA FoodData Central is not configured");
+});
+
+test("sync configure persists explicit per-athlete policy and status is offline", () => {
+  const { home, call } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+
+  expect(success(call("sync", "configure", "--athlete", "alex", "--incremental-minutes", "15", "--enrichment-minutes", "0", "--metrics-minutes", "30", "--json")))
+    .toMatchObject({ athleteId: "alex", enabled: ["incremental", "metrics"], historyQueued: false });
+  const status = success(call("sync", "status", "--athlete", "alex", "--json")) as { offline: boolean; athletes: { athlete: { id: string }; schedule: { kind: string; enabled: boolean; cadenceSeconds: number | null }[] }[] };
+  expect(status.offline).toBe(true);
+  expect(status.athletes).toHaveLength(1);
+  expect(status.athletes[0].schedule).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "incremental", enabled: true, cadenceSeconds: 900 }),
+    expect.objectContaining({ kind: "enrichment", enabled: false, cadenceSeconds: null }),
+    expect.objectContaining({ kind: "metrics", enabled: true, cadenceSeconds: 1800 }),
+  ]));
+  expect(existsSync(join(home, "garmin", "alex", "garmin_tokens.json"))).toBe(false);
+});
+
+test("sync status diagnoses a held claim and explicit recovery refuses the live owner", () => {
+  const { home, call } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  const db = new Database(join(home, "foot.sqlite"));
+  try {
+    db.query("INSERT INTO sync_claims (user_id, provider, owner, pid, acquired_at) VALUES ('alex','garmin','test-owner',?,?)")
+      .run(process.pid, new Date().toISOString());
+  } finally { db.close(); }
+
+  const status = success(call("sync", "status", "--athlete", "alex", "--json")) as { athletes: { claim: { pid: number; pidStatus: string } | null }[] };
+  expect(status.athletes[0].claim).toMatchObject({ pid: process.pid, pidStatus: "present_or_unverifiable" });
+  expect(call("sync", "recover-claim", "--athlete", "alex", "--json").stderr).toContain("live or unverifiable");
+  const verify = new Database(join(home, "foot.sqlite"));
+  try { expect(verify.query("SELECT owner FROM sync_claims WHERE user_id = 'alex'").get()).toEqual({ owner: "test-owner" }); }
+  finally { verify.close(); }
+});
+
+test("run-due is application-wide and harmless when no work is scheduled", () => {
+  const { call } = fixture();
+  success(call("init", "--json"));
+  success(call("athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"));
+  expect(success(call("sync", "run-due", "--json"))).toMatchObject({
+    considered: 0, jobs: [], stoppedBy: null,
+  });
 });

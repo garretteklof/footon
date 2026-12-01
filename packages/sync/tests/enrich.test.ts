@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { getActivityDetail, upsertImportedActivity } from "@footon/blocks";
-import { GarminRateLimitError } from "@footon/garmin";
+import { GarminAuthError, GarminRateLimitError } from "@footon/garmin";
 import { addAthlete, migrateDatabase, openStorage, type StorageConnection } from "@footon/storage";
 import { getObservations } from "@footon/vitals";
 import {
@@ -31,7 +31,7 @@ function fixture() {
   return { db: storage.db, sqlite: storage.sqlite, users, activity };
 }
 
-function fakeEnrich(options: { rateLimitOnce?: boolean; alwaysLimited?: boolean } = {}) {
+function fakeEnrich(options: { rateLimitOnce?: boolean; alwaysLimited?: boolean; retryAfterSeconds?: number } = {}) {
   const calls: string[] = [];
   let limited = options.rateLimitOnce ? 1 : 0;
   const garmin: GarminEnrichClient = {
@@ -42,7 +42,7 @@ function fakeEnrich(options: { rateLimitOnce?: boolean; alwaysLimited?: boolean 
     activities: {
       splits: async id => {
         calls.push(`splits:${id}`);
-        if (options.alwaysLimited) throw new GarminRateLimitError("rate limited", 30);
+        if (options.alwaysLimited) throw new GarminRateLimitError("rate limited", options.retryAfterSeconds ?? 30);
         if (limited > 0) { limited--; throw new GarminRateLimitError("rate limited", 0); }
         return { lapDTOs: [
           { distance: 1609.34, duration: 480.5, movingDuration: 470.2, averageHR: 140, maxHR: 165, elevationGain: 12.4, calories: 90.4, averageRunCadence: 160.2, averagePower: 240, maxPower: 300 },
@@ -155,6 +155,23 @@ test("a sustained throttle suspends the batch and defers the backlog", async () 
   expect(resumed).toMatchObject({ enriched: 2, remaining: 0, status: "complete" });
 });
 
+test("honors a provider Retry-After longer than the local fallback window", async () => {
+  const x = fixture();
+  x.activity(550, "2026-11-29T15:00:00Z");
+  const source = fakeEnrich({ alwaysLimited: true, retryAfterSeconds: 7200 });
+  const now = new Date("2026-11-30T12:00:00Z");
+  const waits: number[] = [];
+
+  const report = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, paceMs: 0, now, wait: async ms => { waits.push(ms); } });
+
+  expect(report.deferredUntil).toBe("2026-11-30T14:00:00.000Z");
+  expect(waits).toEqual([]);
+  expect(x.sqlite.query("SELECT deferred_until FROM sync_state WHERE dataset = 'activity_detail'").get())
+    .toEqual({ deferred_until: "2026-11-30T14:00:00.000Z" });
+  expect(x.sqlite.query("SELECT deferred_until FROM sync_state WHERE dataset = 'provider:sso'").get())
+    .toEqual({ deferred_until: "2026-11-30T14:00:00.000Z" });
+});
+
 test("an existing cooldown defers without touching the provider", async () => {
   const x = fixture();
   x.activity(601, "2026-11-29T15:00:00Z");
@@ -163,6 +180,19 @@ test("an existing cooldown defers without touching the provider", async () => {
   const report = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, paceMs: 0, now: new Date("2026-11-30T12:00:00Z") });
   expect(report).toMatchObject({ requested: 0, deferred: 1, remaining: 1, status: "deferred", deferredUntil: "2026-11-30T13:00:00.000Z" });
   expect(source.calls).toEqual([]);
+});
+
+test("a settings authentication failure stops enrichment before any activity request", async () => {
+  const x = fixture();
+  x.activity(701, "2026-11-29T15:00:00Z");
+  const source = fakeEnrich();
+  source.garmin.profile.measurementSystem = async () => { throw new GarminAuthError("provider secret"); };
+  const report = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, paceMs: 0, now: new Date("2026-11-30T12:00:00Z") });
+
+  expect(report).toMatchObject({ requested: 1, enriched: 0, failed: 0, remaining: 1, status: "failed" });
+  expect(report.stop).toMatchObject({ kind: "auth", retryAfter: null });
+  expect(source.calls).toEqual([]);
+  expect(JSON.stringify(report)).not.toContain("provider secret");
 });
 
 test("weather conversion follows the Garmin measurement system", () => {
@@ -214,4 +244,31 @@ test("imports Garmin VO2 max and training readiness as idempotent observations",
 
   await expect(syncGarminMetrics({ db: x.db, user: x.users[1], garmin: source.garmin, days: 1, now }))
     .rejects.toThrow("not bound");
+});
+
+test("a 429 on one metrics request stops the account and defers the rest", async () => {
+  const x = fixture();
+  const source = fakeMetrics();
+  const now = new Date("2026-11-30T12:00:00Z");
+  source.garmin.training.readiness = async (date: string | Date) => {
+    source.calls.push(`readiness:${date instanceof Date ? date.toISOString() : date}`);
+    throw new GarminRateLimitError("rate limited", 7200);
+  };
+  const report = await syncGarminMetrics({ db: x.db, user: x.users[0], garmin: source.garmin, days: 3, now });
+
+  expect(report.stop).toMatchObject({ kind: "throttle", retryAfter: "2026-11-30T14:00:00.000Z" });
+  expect(source.calls).toEqual(["vo2max:2026-11-28:2026-11-30", "readiness:2026-11-28"]);
+  expect(report.training_readiness).toMatchObject({ queriedDays: 1, failed: 1 });
+  expect(report.racePredictions).toBeNull();
+
+  const auth = fixture();
+  const denied = fakeMetrics();
+  denied.garmin.training.maxMetricsRange = async (start: string | Date, end: string | Date) => {
+    denied.calls.push(`vo2max:${start instanceof Date ? start.toISOString() : start}:${end instanceof Date ? end.toISOString() : end}`);
+    throw new GarminAuthError("secret value");
+  };
+  const stopped = await syncGarminMetrics({ db: auth.db, user: auth.users[0], garmin: denied.garmin, days: 3, now });
+  expect(stopped.stop).toMatchObject({ kind: "auth" });
+  expect(denied.calls).toEqual(["vo2max:2026-11-28:2026-11-30"]);
+  expect(stopped.training_readiness.queriedDays).toBe(0);
 });

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "packages/app/**"
       - "packages/garmin/**"
       - "packages/storage/**"
       - "packages/fuel/**"
@@ -13,12 +14,14 @@ on:
       - "mcp/**"
       - "cli/**"
       - "tests/garmin-workspace.test.ts"
+      - "tests/systemd-timer.test.ts"
       - "package.json"
       - "bun.lock"
       - "tsconfig.json"
       - ".github/workflows/garmin.yml"
   pull_request:
     paths:
+      - "packages/app/**"
       - "packages/garmin/**"
       - "packages/storage/**"
       - "packages/fuel/**"
@@ -28,6 +31,7 @@ on:
       - "mcp/**"
       - "cli/**"
       - "tests/garmin-workspace.test.ts"
+      - "tests/systemd-timer.test.ts"
       - "package.json"
       - "bun.lock"
       - "tsconfig.json"

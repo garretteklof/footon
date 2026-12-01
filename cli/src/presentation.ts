@@ -20,6 +20,8 @@ const topics: Record<string, string> = {
   provider: "Optional integration settings",
   "provider fdc": "FoodData Central settings",
   "provider final-surge": "Final Surge settings",
+  sync: "Offline sync schedules, status, and bounded due work",
+  "sync configure": "Per-athlete recurring work and finite history queue",
   garmin: "Garmin authentication and imports",
 };
 

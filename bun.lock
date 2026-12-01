@@ -6,6 +6,7 @@
       "name": "footon",
       "dependencies": {
         "@clack/prompts": "1.9.0",
+        "@footon/app": "file:packages/app",
         "@footon/blocks": "file:packages/blocks",
         "@footon/fuel": "file:packages/fuel",
         "@footon/garmin": "file:packages/garmin",
@@ -22,6 +23,7 @@
       },
       "dependencies": {
         "@clack/prompts": "1.9.0",
+        "@footon/app": "workspace:*",
         "@footon/blocks": "workspace:*",
         "@footon/fuel": "workspace:*",
         "@footon/garmin": "workspace:*",
@@ -42,12 +44,32 @@
       "name": "@footon/mcp",
       "version": "0.1.0",
       "dependencies": {
+        "@footon/app": "workspace:*",
         "@footon/blocks": "workspace:*",
         "@footon/fuel": "workspace:*",
         "@footon/storage": "workspace:*",
         "@footon/vitals": "workspace:*",
         "@modelcontextprotocol/server": "^2.0.0",
         "zod": "^4.0.0",
+      },
+      "devDependencies": {
+        "@eslint/js": "^9.39.5",
+        "@types/bun": "^1.4.0",
+        "@types/node": "^24.0.0",
+        "eslint": "^9.39.5",
+        "typescript": "^6.0.0",
+        "typescript-eslint": "^8.70.1",
+      },
+    },
+    "packages/app": {
+      "name": "@footon/app",
+      "version": "0.1.0",
+      "dependencies": {
+        "@footon/blocks": "workspace:*",
+        "@footon/fuel": "workspace:*",
+        "@footon/garmin": "workspace:*",
+        "@footon/storage": "workspace:*",
+        "@footon/sync": "workspace:*",
       },
       "devDependencies": {
         "@eslint/js": "^9.39.5",
@@ -236,6 +258,8 @@
     "@eslint/object-schema": ["@eslint/object-schema@2.1.7", "", {}, "sha512-VtAOaymWVfZcmZbp6E2mympDIHvyjXs/12LqWYjVw6qjrfF+VK+fyG33kChz3nnK+SU5/NeHOqrTEHS8sXO3OA=="],
 
     "@eslint/plugin-kit": ["@eslint/plugin-kit@0.4.1", "", { "dependencies": { "@eslint/core": "^0.17.0", "levn": "^0.4.1" } }, "sha512-43/qtrDUokr7LJqoF2c3+RInu/t4zfrpYdoSDfYyhg52rwLV6TnOvdG4fXm7IkSB3wErkcmJS9iEhjVtOSEjjA=="],
+
+    "@footon/app": ["@footon/app@workspace:packages/app"],
 
     "@footon/blocks": ["@footon/blocks@workspace:packages/blocks"],
 

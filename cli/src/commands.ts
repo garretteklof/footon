@@ -1,11 +1,12 @@
 import { existsSync } from "node:fs";
-import { addAthlete, addSenderMapping, databaseHealth, finalSurgeCredentials, garminTokenPath, getSyncFreshness, listAthletes, listSenderMappings, loadSettings, migrateStorage, openStorage, openStorageReadOnly, removeAthlete, removeSenderMapping, resolveDatabasePath, saveSettings, selectAthlete, updateAthlete, type Athlete, type FootonDb } from "@footon/storage";
-import { ACTIVITY_TYPES, checkFinalSurge, countCompletedActivities, getActivityDetail, getAthleteProfile, getCompletedActivities, getCompletedActivity, getLatestCompletedActivity, recordCompletedActivity, setAthleteProfile, summarizeTrainingRange, summarizeTrainingWeek, trainingPlan, type AthleteProfileInput } from "@footon/blocks";
-import { FoodDataCentralClient, dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
+import { addAthlete, addSenderMapping, databaseHealth, finalSurgeCredentials, garminTokenPath, getSyncFreshness, listAthletes, listSenderMappings, loadSettings, migrateStorage, openStorage, openStorageReadOnly, recoverDeadGarminClaim, removeAthlete, removeSenderMapping, resolveDatabasePath, resolveFootonHome, selectAthlete, updateAthlete, type Athlete, type FootonDb } from "@footon/storage";
+import { createFoodClient, configureSyncSchedule, getSyncStatus, getTrainingEvidence, getTrainingPlan, requireGarminCapability, runDueSync, updateAppSettings, type AppContext } from "@footon/app";
+import { ACTIVITY_TYPES, checkFinalSurge, countCompletedActivities, getActivityDetail, getAthleteProfile, getCompletedActivities, getCompletedActivity, getLatestCompletedActivity, recordCompletedActivity, setAthleteProfile, summarizeTrainingRange, type AthleteProfileInput } from "@footon/blocks";
+import { dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
 import { VITALS_METRICS, deleteManualObservation, getLatestObservation, getObservations, observationInputSchema, recordObservation, summarizeVitals, updateManualObservation } from "@footon/vitals";
 import { FileTokenStore } from "@footon/garmin";
-import { DEFAULT_ENRICH_LIMIT, MAX_ENRICH_LIMIT, SYNC_DATASETS, bindGarminAccount, enrichGarminActivities, getGarminBinding, getGarminEnrichment, requireGarminAccount, runGarminHistorySync, runGarminIncrementalSync, syncGarminMetrics } from "@footon/sync";
-import { authenticateGarmin, loadGarmin, withGarminLock } from "./garmin";
+import { DEFAULT_ENRICH_LIMIT, MAX_ENRICH_LIMIT, SYNC_DATASETS, bindGarminAccount, enrichGarminActivities, getGarminBinding, getGarminEnrichment, recordProviderAuthenticated, requireGarminAccount, runGarminHistorySync, runGarminIncrementalSync, syncGarminMetrics } from "@footon/sync";
+import { authenticateGarmin, loadGarmin, withGarminClaim } from "./garmin";
 import { authenticatePersonal, checkPersonal, clearPersonalKey, hasPersonalKey } from "./garmin-personal";
 import { activeAthlete, resolveCliAthlete, saveAthleteId, savedAthleteId, type AthleteContext } from "./athlete-context";
 
@@ -70,6 +71,7 @@ async function withDb<T>(write: boolean, work: (db: FootonDb) => T | Promise<T>)
   const connection = (write ? openStorage : openStorageReadOnly)();
   try { return await work(connection.db); } finally { connection.close(); }
 }
+const appContext = (db: FootonDb): AppContext => ({ db, home: resolveFootonHome(), now: () => new Date() });
 function cmd(name: string, description: string, fields: Field[], run: Command["run"]): Command { return { name, description, fields, run }; }
 function scoped(name: string, description: string, fields: Field[], write: boolean | ((flags: Flags) => boolean), run: (db: FootonDb, user: Athlete, flags: Flags, prompt?: Prompt, progress?: (message: string) => void) => unknown): Command {
   return { ...cmd(name, description, fields, (flags, prompt, context, progress) => withDb(typeof write === "function" ? write(flags) : write, db => {
@@ -78,11 +80,7 @@ function scoped(name: string, description: string, fields: Field[], write: boole
     return run(db, selected.athlete, flags, prompt, progress);
   })), athlete: "required" };
 }
-function foods(optional = false) {
-  const key = loadSettings().fdcApiKey;
-  if (key) return new FoodDataCentralClient(key);
-  if (!optional) throw new Error("USDA FoodData Central is not configured; run footon provider fdc set");
-}
+
 async function credential(env: string, label: string, prompt?: Prompt, secret = true) {
   const current = process.env[env];
   if (current?.trim()) return current;
@@ -109,7 +107,7 @@ function localDoctor(flags: Flags, _prompt?: Prompt, context?: (selected: Athlet
     })() : null;
     const tokenPath = selected && garminTokenPath(selected.id);
     const tokenPresent = !!tokenPath && existsSync(tokenPath);
-    if (live === "fdc") await foods()!.searchFoods("oats", 1);
+    if (live === "fdc") await createFoodClient(appContext(db), { required: true }).searchFoods("oats", 1);
     if (live === "garmin") {
       if (!selected || !tokenPath) throw new Error("Choose an athlete for Garmin diagnostics");
       const saved = await new FileTokenStore(tokenPath).load();
@@ -120,7 +118,7 @@ function localDoctor(flags: Flags, _prompt?: Prompt, context?: (selected: Athlet
       if (!selected) throw new Error("Choose an athlete for Final Surge diagnostics");
       await probeFinalSurge(db, selected);
     }
-    return { ok: true, database, athleteCount: athletes.length, athlete: selected?.id ?? null, integrations: { fdc, garmin, finalSurge, tokenPresent, garminActivityCoverage: ledger, garminEnrichment: enrichment }, ...(live ? { providerCheck: { provider: live, status: "reachable" } } : {}) };
+    return { ok: true, database, athleteCount: athletes.length, athlete: selected?.id ?? null, integrations: { fdc, garmin, finalSurge, tokenPresent, garminActivityCoverage: ledger, garminEnrichment: enrichment }, sync: getSyncStatus(appContext(db), selected ? { athleteId: selected.id } : {}).athletes, ...(live ? { providerCheck: { provider: live, status: "reachable" } } : {}) };
   });
 }
 function planInput(user: Athlete) {
@@ -183,23 +181,24 @@ export const commands: Command[] = [
       ...(background!==undefined?{runningBackground:background||null}:{}), ...(preferences!==undefined?{trainingPreferences:preferences.split(";").map(s=>s.trim()).filter(Boolean)}:{}) });
     return athleteView(tx, updated);
   })),
-  scoped("athlete remove", "Permanently remove an athlete and their data", [confirm], true, async (db,u,f) => {
+  scoped("athlete remove", "Permanently remove an athlete and their data", [confirm], true, async (db,u,f) => withGarminClaim(db, u.id, async () => {
     yes(f);
-    const settings = loadSettings();
-    const tokens = new FileTokenStore(garminTokenPath(u.id));
     if (!removeAthlete(db, u.id)) return { removed: false };
     const cleanupFailed: string[] = [];
     if (value(f, "athlete") === undefined) {
       try { if (savedAthleteId() === u.id) saveAthleteId(); } catch { cleanupFailed.push("active athlete preference"); }
     }
-    if (finalSurgeCredentials(settings, u.id)) {
-      delete settings.finalSurge[u.id];
-      try { saveSettings(settings); } catch { cleanupFailed.push("Final Surge credentials"); }
+    if (finalSurgeCredentials(loadSettings(), u.id)) {
+      try { updateAppSettings(appContext(db), settings => {
+        const finalSurge = { ...settings.finalSurge };
+        delete finalSurge[u.id];
+        return { ...settings, finalSurge };
+      }); } catch { cleanupFailed.push("Final Surge credentials"); }
     }
-    try { await tokens.clear(); } catch { cleanupFailed.push("Garmin token"); }
+    try { await new FileTokenStore(garminTokenPath(u.id)).clear(); } catch { cleanupFailed.push("Garmin token"); }
     try { clearPersonalKey(garminTokenPath(u.id)); } catch { cleanupFailed.push("Garmin Personal API key"); }
     return cleanupFailed.length ? { ok: false, removed: true, cleanupFailed } : { removed: true };
-  }),
+  })),
   scoped("identity list", "List trusted BlueBubbles sender mappings", [], false, (db,u) => listSenderMappings(db,u.id)),
   scoped("identity add", "Map a verified BlueBubbles sender", [opts.sender], true, (db,u,f) => addSenderMapping(db,u.id,need(f,"sender"))),
   scoped("identity remove", "Remove a BlueBubbles mapping", [opts.sender,confirm], true, (db,u,f) => { yes(f); return { removed:removeSenderMapping(db,u.id,need(f,"sender")) }; }),
@@ -223,16 +222,16 @@ export const commands: Command[] = [
     return { activity, detail: getActivityDetail(db,u.id,activity.id) ?? null };
   }),
   scoped("training week", "Summarize weekly running", [opts.week],false,(db,u,f)=>{
-    const week=summarizeTrainingWeek(db,u.id,u.timezone,f["week-of"]?date(need(f,"week-of")):undefined);
-    return {...week,garmin:getSyncFreshness(db,u.id,"garmin","activities",week)};
+    const { week, garmin } = getTrainingEvidence(appContext(db), u, f["week-of"] ? date(need(f,"week-of")) : undefined);
+    return { ...week, garmin };
   }),
   scoped("training plan", "Get the Final Surge plan (may contact provider)", [opts.day,{name:"refresh",description:"Force a provider refresh",boolean:true}],true,(db,u,f)=>{
     if (f.refresh && f.date) throw new Error("Choose --date or --refresh, not both");
-    return trainingPlan(db,planInput(u),f.refresh?"refresh":f.date?{date:date(need(f,"date"))}:"week");
+    return getTrainingPlan(appContext(db), u, f.refresh ? "refresh" : f.date ? { date: date(need(f,"date")) } : "week");
   }),
-  cmd("food search", "Search FoodData Central", [field("query","Search term",true)], f=>foods()!.searchFoods(need(f,"query"))),
-  scoped("food log", "Log a food from FoodData Central", [{...opts.fdc,required:true},{...opts.g,required:true},opts.at],true,(db,u,f)=>logFood(db,foods()!,{userId:u.id,fdcId:integer(f,"fdc-id",1,Number.MAX_SAFE_INTEGER),quantityG:num(f,"grams")!,consumedAt:timestamp(f)})),
-  scoped("food edit", "Correct a food log", [entry,opts.fdc,opts.g,opts.at],true,(db,u,f)=>updateEntry(db,f["fdc-id"]?foods(true):undefined,{userId:u.id,entryId:need(f,"entry"),fdcId:num(f,"fdc-id"),quantityG:num(f,"grams"),consumedAt:timestamp(f)})),
+  cmd("food search", "Search FoodData Central", [field("query","Search term",true)], f=>createFoodClient({ home: resolveFootonHome() },{required:true}).searchFoods(need(f,"query"))),
+  scoped("food log", "Log a food from FoodData Central", [{...opts.fdc,required:true},{...opts.g,required:true},opts.at],true,(db,u,f)=>logFood(db,createFoodClient(appContext(db),{required:true}),{userId:u.id,fdcId:integer(f,"fdc-id",1,Number.MAX_SAFE_INTEGER),quantityG:num(f,"grams")!,consumedAt:timestamp(f)})),
+  scoped("food edit", "Correct a food log", [entry,opts.fdc,opts.g,opts.at],true,(db,u,f)=>updateEntry(db,f["fdc-id"]?createFoodClient(appContext(db),{required:false}):undefined,{userId:u.id,entryId:need(f,"entry"),fdcId:num(f,"fdc-id"),quantityG:num(f,"grams"),consumedAt:timestamp(f)})),
   scoped("food remove", "Remove a food log", [entry,confirm],true,(db,u,f)=>{yes(f);return deleteEntry(db,u.id,need(f,"entry"));}),
   scoped("food day", "Show daily food and nutrient totals", [opts.day],false,(db,u,f)=>dailySummary(db,u.id,u.timezone,date(value(f,"date")??today(u)))),
   scoped("vitals add", "Record a physiological observation", [metric,field("value","Measured value",true),field("unit","Unit",true,["kg","bpm","ms","minutes","score_0_10"]),opts.at,opts.note],true,(db,u,f)=>recordObservation(db,u.id,u.timezone,observationInputSchema.parse({metric:need(f,"metric"),value:num(f,"value"),unit:need(f,"unit"),observedAt:timestamp(f),note:value(f,"note")}))),
@@ -244,21 +243,51 @@ export const commands: Command[] = [
   scoped("vitals list", "List physiological observations", [...dates,{...metric,required:false}],false,(db,u,f)=>getObservations(db,u.id,{...dateRange(f),metric:value(f,"metric") as typeof VITALS_METRICS[number] | undefined})),
   scoped("vitals latest", "Get the latest observation for a metric", [metric],false,(db,u,f)=>getLatestObservation(db,u.id,need(f,"metric") as typeof VITALS_METRICS[number])??null),
   scoped("vitals summary", "Summarize physiological observations", dates,false,(db,u,f)=>summarizeVitals(db,u.id,dateRange(f))),
-  cmd("provider fdc set", "Configure FoodData Central without printing the key", [], async(_f,p)=>{const settings=loadSettings();settings.fdcApiKey=await credential("FOOTON_FDC_API_KEY","USDA API key",p);saveSettings(settings);return {configured:true};}),
-  cmd("provider fdc clear", "Remove FoodData Central credentials", [confirm], f=>{yes(f);const settings=loadSettings();delete settings.fdcApiKey;saveSettings(settings);return {configured:false};}),
-  scoped("provider final-surge set", "Configure Final Surge for an athlete", [],false, async(_db,u,_f,p)=>{
-    const email=await credential("FOOTON_FINAL_SURGE_EMAIL","Final Surge email",p,false), password=await credential("FOOTON_FINAL_SURGE_PASSWORD","Final Surge password",p);
-    const settings=loadSettings();settings.finalSurge[u.id]={email,password};saveSettings(settings);return {configured:true};
+  cmd("provider fdc set", "Configure FoodData Central without printing the key", [], async(_f,p)=>{
+    const key = await credential("FOOTON_FDC_API_KEY", "USDA API key", p);
+    return withDb(true, db => { updateAppSettings(appContext(db), settings => ({ ...settings, fdcApiKey: key })); return { configured: true }; });
   }),
-  scoped("provider final-surge clear", "Remove this athlete's Final Surge credentials", [confirm],false,(_db,u,f)=>{yes(f); const settings=loadSettings(); delete settings.finalSurge[u.id]; saveSettings(settings); return {configured:false};}),
-  scoped("garmin auth", "Set up Garmin SSO or a Personal API key", [garminMethod, { name: "replace", description: "Replace only the selected method after validation", boolean: true }], false, (db, u, f, p) => f.method === "personal"
-    ? authenticatePersonal(garminTokenPath(u.id), p, f.replace === true)
-    : authenticateGarmin(garminTokenPath(u.id),
-    async () => ({ email: await credential("GARMIN_EMAIL", "Garmin email", p, false), password: await credential("GARMIN_PASSWORD", "Garmin password", p) }),
-    { replace: f.replace === true, verify: getGarminBinding(db, u.id) ? g => requireGarminAccount(db, u.id, g) : undefined, askMfa: p ? () => p("Garmin verification code", true) : undefined },
-  )),
-  scoped("garmin personal-check", "Probe Personal API reads without syncing", dates, false, (_db,u,f) => checkPersonal(garminTokenPath(u.id), dateRange(f))),
-  scoped("garmin bind", "Verify and bind the saved Garmin SSO account", [garminMethod],true,async(db,u,f)=>{requireSso(f);await bindGarminAccount(db,u,await loadGarmin(garminTokenPath(u.id),false));return {bound:true};}),
+  cmd("provider fdc clear", "Remove FoodData Central credentials", [confirm], f=>{
+    yes(f);
+    return withDb(true, db => { updateAppSettings(appContext(db), settings => { const next = { ...settings }; delete next.fdcApiKey; return next; }); return { configured: false }; });
+  }),
+  scoped("provider final-surge set", "Configure Final Surge for an athlete", [],true, async(_db,u,_f,p)=>{
+    const email=await credential("FOOTON_FINAL_SURGE_EMAIL","Final Surge email",p,false), password=await credential("FOOTON_FINAL_SURGE_PASSWORD","Final Surge password",p);
+    updateAppSettings(appContext(_db), settings => ({ ...settings, finalSurge: { ...settings.finalSurge, [u.id]: { email, password } } }));
+    return {configured:true};
+  }),
+  scoped("provider final-surge clear", "Remove this athlete's Final Surge credentials", [confirm],true,(_db,u,f)=>{
+    yes(f);
+    updateAppSettings(appContext(_db), settings => { const finalSurge = { ...settings.finalSurge }; delete finalSurge[u.id]; return { ...settings, finalSurge }; });
+    return {configured:false};
+  }),
+  scoped("garmin auth", "Set up Garmin SSO or a Personal API key", [garminMethod, { name: "replace", description: "Replace only the selected method after validation", boolean: true }], true, async (db, u, f, p) => {
+    const method = f.method === "personal" ? "personal" : "sso";
+    return withGarminClaim(db, u.id, async () => {
+      requireGarminCapability(appContext(db), u.id, method, "auth");
+      const result = method === "personal"
+        ? await authenticatePersonal(garminTokenPath(u.id), p, f.replace === true)
+        : await authenticateGarmin(garminTokenPath(u.id),
+          async () => ({ email: await credential("GARMIN_EMAIL", "Garmin email", p, false), password: await credential("GARMIN_PASSWORD", "Garmin password", p) }),
+          { replace: f.replace === true, verify: getGarminBinding(db, u.id) ? g => requireGarminAccount(db, u.id, g) : undefined, askMfa: p ? () => p("Garmin verification code", true) : undefined },
+        );
+      if (result.status === "authenticated") recordProviderAuthenticated(db, u.id, method, new Date());
+      return result;
+    });
+  }),
+  scoped("garmin personal-check", "Probe Personal API reads without syncing", dates, false, (db,u,f) => {
+    requireGarminCapability(appContext(db), u.id, "personal", "probe");
+    return checkPersonal(garminTokenPath(u.id), dateRange(f));
+  }),
+  scoped("garmin bind", "Verify and bind the saved Garmin SSO account", [garminMethod], true, async(db,u,f) => {
+    requireSso(f);
+    return withGarminClaim(db, u.id, async () => {
+      requireGarminCapability(appContext(db), u.id, "sso", "bind");
+      await bindGarminAccount(db, u, await loadGarmin(garminTokenPath(u.id), false));
+      recordProviderAuthenticated(db, u.id, "sso", new Date());
+      return { bound: true };
+    });
+  }),
   scoped("garmin backfill", "Import Garmin history in bounded windows", [garminMethod,
     { ...field("from", "Start date (YYYY-MM-DD)") }, { ...field("to", "End date (YYYY-MM-DD)") },
     { name: "all", description: "Import the complete Garmin history", boolean: true },
@@ -268,12 +297,13 @@ export const commands: Command[] = [
     const all = f.all === true, from = value(f,"from"), to = value(f,"to");
     if (all && (from !== undefined || to !== undefined)) throw new Error("Choose --all or --from/--to, not both");
     if (!all && (from === undefined || to === undefined)) throw new Error("Provide --all or both --from and --to");
-    const dryRun = f["dry-run"] === true;
-    const tokenPath = garminTokenPath(u.id);
-    return withGarminLock(tokenPath, async () => {
+    const dryRun = f["dry-run"] === true, tokenPath = garminTokenPath(u.id);
+    const work = async () => {
+      requireGarminCapability(appContext(db), u.id, "sso", "history");
       const garmin = await loadGarmin(tokenPath, dryRun);
       return runGarminHistorySync({ db, user: u, garmin, dryRun, onProgress: progress, ...(all ? { all: true } : { range: dateRange(f) }) });
-    });
+    };
+    return dryRun ? work() : withGarminClaim(db, u.id, work);
   }),
   scoped("garmin enrich", "Fetch Garmin laps, zone times, and weather for unenriched activities", [garminMethod,
     { ...field("from","Start date (YYYY-MM-DD)") }, { ...field("to","End date (YYYY-MM-DD)") },
@@ -281,18 +311,18 @@ export const commands: Command[] = [
   ], true, async (db,u,f,_prompt,progress) => {
     requireSso(f);
     if ((value(f,"from") === undefined) !== (value(f,"to") === undefined)) throw new Error("Provide both --from and --to, or neither");
-    const range = value(f,"from") === undefined ? undefined : dateRange(f);
-    const tokenPath = garminTokenPath(u.id);
-    return withGarminLock(tokenPath, async () => {
+    const range = value(f,"from") === undefined ? undefined : dateRange(f), tokenPath = garminTokenPath(u.id);
+    return withGarminClaim(db, u.id, async () => {
+      requireGarminCapability(appContext(db), u.id, "sso", "enrichment");
       const garmin = await loadGarmin(tokenPath, false);
       return enrichGarminActivities({ db, user: u, garmin, limit: value(f,"limit") === undefined ? DEFAULT_ENRICH_LIMIT : integer(f,"limit",1,MAX_ENRICH_LIMIT), ...(range ? { range } : {}), onProgress: progress });
     });
   }),
   scoped("garmin metrics", "Import Garmin VO2 max and training readiness", [garminMethod, field("days","Lookback days (default 7)")], true, async (db,u,f,_prompt,progress) => {
     requireSso(f);
-    const tokenPath = garminTokenPath(u.id);
-    return withGarminLock(tokenPath, async () => {
-      const garmin = await loadGarmin(tokenPath, false);
+    return withGarminClaim(db, u.id, async () => {
+      requireGarminCapability(appContext(db), u.id, "sso", "metrics");
+      const garmin = await loadGarmin(garminTokenPath(u.id), false);
       return syncGarminMetrics({ db, user: u, garmin, days: value(f,"days") === undefined ? 7 : integer(f,"days",1,3650), onProgress: progress });
     });
   }),
@@ -303,16 +333,48 @@ export const commands: Command[] = [
     {name:"dry-run",description:"Preview without local writes",boolean:true},
   ],f=>!f["dry-run"],async(db,u,f,_prompt,progress)=>{
     requireSso(f);
-    const dryRun = f["dry-run"] === true;
-    const tokenPath = garminTokenPath(u.id);
-    return withGarminLock(tokenPath, async () => {
+    const dryRun = f["dry-run"] === true, tokenPath = garminTokenPath(u.id);
+    const work = async () => {
+      requireGarminCapability(appContext(db), u.id, "sso", "incremental");
       const garmin = await loadGarmin(tokenPath, dryRun);
       const report = await runGarminIncrementalSync({ db, user: u, lookbackDays: f.days ? integer(f,"days",1,3660) : undefined, garmin, dryRun });
       if (dryRun || f["no-enrich"] === true) return report;
+      requireGarminCapability(appContext(db), u.id, "sso", "enrichment");
       const limit = value(f,"enrich-limit") === undefined ? DEFAULT_ENRICH_LIMIT : integer(f,"enrich-limit",1,MAX_ENRICH_LIMIT);
       const enrichment = await enrichGarminActivities({ db, user: u, garmin, limit, onProgress: progress });
       return { ...report, enrichment };
+    };
+    return dryRun ? work() : withGarminClaim(db, u.id, work);
+  }),
+  cmd("sync status", "Show offline operation, schedule, coverage, and backlog status", [field("athlete", "Filter to one athlete")], flags =>
+    withDb(false, db => getSyncStatus(appContext(db), { athleteId: value(flags, "athlete") }))),
+  scoped("sync recover-claim", "Release a Garmin claim only when its owner PID is dead", [], true, (db, athlete) => {
+    const status = recoverDeadGarminClaim(db, athlete.id);
+    if (status === "owner_alive_or_unverifiable") throw new Error("Garmin claim PID is live or unverifiable; no claim was released");
+    return { recovered: status === "released", status };
+  }),
+  scoped("sync configure", "Opt an athlete into recurring Garmin work", [
+    field("incremental-minutes", "Minutes between recent imports (0 disables)"),
+    field("enrichment-minutes", "Minutes between detail enrichment runs (0 disables)"),
+    field("metrics-minutes", "Minutes between Garmin metrics imports (0 disables)"),
+    { name: "all", description: "Queue finite Garmin history discovery", boolean: true },
+    field("from", "History start date (YYYY-MM-DD)"), field("to", "History end date (YYYY-MM-DD)"),
+  ], true, (db, athlete, flags) => {
+    const all = flags.all === true, from = value(flags, "from"), to = value(flags, "to");
+    if (all && (from !== undefined || to !== undefined)) throw new Error("Choose --all or --from/--to, not both");
+    if ((from === undefined) !== (to === undefined)) throw new Error("Provide both --from and --to for history");
+    const history = all ? "all" : from !== undefined ? { startDate: date(from), endDate: date(to!) } : undefined;
+    return configureSyncSchedule(appContext(db), athlete.id, {
+      incrementalMinutes: flags["incremental-minutes"] === undefined ? undefined : integer(flags, "incremental-minutes", 0, 10_080),
+      enrichmentMinutes: flags["enrichment-minutes"] === undefined ? undefined : integer(flags, "enrichment-minutes", 0, 10_080),
+      metricsMinutes: flags["metrics-minutes"] === undefined ? undefined : integer(flags, "metrics-minutes", 0, 10_080),
+      ...(history ? { history } : {}),
     });
   }),
+  cmd("sync run-due", "Run a bounded batch of due Garmin work", [], (_flags, _prompt, _context, progress) =>
+    withDb(true, db => runDueSync(appContext(db), {
+      onProgress: progress,
+      openClient: (athlete: Athlete) => loadGarmin(garminTokenPath(athlete.id), false),
+    }))),
   scoped("garmin coverage", "Inspect sync coverage without contacting Garmin", dates,false,(db,u,f)=>Object.fromEntries(SYNC_DATASETS.map(d=>[d,getSyncFreshness(db,u.id,"garmin",d,dateRange(f))]))),
 ];

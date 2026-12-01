@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@footon/blocks": "workspace:*",
+    "@footon/app": "workspace:*",
     "@footon/fuel": "workspace:*",
     "@footon/storage": "workspace:*",
     "@footon/vitals": "workspace:*",
