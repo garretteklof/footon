@@ -45,6 +45,17 @@ footon training detail --id <activity> --units imperial
 
 `garmin enrich` works through a bounded queue of activities that have no stored detail yet, so rerunning it resumes where it stopped; `--from`/`--to` restrict the queue to a local-date range and `--limit` caps each run at 200. `training detail` reads only local records and says so when the activity has not been enriched.
 
+`garmin sync` runs the incremental import and then one bounded enrichment batch, so recent activities gain detail on the same run and older ones are picked up batch by batch. `--enrich-limit` changes the batch size (default 25, max 200) and `--no-enrich` imports only. If Garmin keeps throttling, the run stops, records a cooldown, and later runs stay quiet until it ends instead of retrying blindly. Only one Garmin command runs per athlete at a time.
+
+For unattended use, install the user timer with the athlete ID and canonical state directory; it does not depend on Hermes running:
+
+```sh
+./scripts/install-systemd-timer.sh garrett            # every 30 minutes
+./scripts/install-systemd-timer.sh garrett 15min
+systemctl --user list-timers footon-sync.timer
+journalctl --user -u footon-sync.service -n 20
+```
+
 ## Active athlete
 
 ```sh

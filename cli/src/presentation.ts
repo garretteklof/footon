@@ -313,14 +313,42 @@ function renderLines(lines: string[], columns: number) {
   return lines.map(line => line.includes("\n") ? line : block(line, columns)).join("\n");
 }
 
-type EnrichmentResult = { requested: number; enriched: number; failed: number; remaining: number; issues: unknown[] };
+type EnrichmentResult = {
+  requested: number; enriched: number; failed: number; deferred: number; remaining: number;
+  status: "complete" | "partial" | "failed" | "deferred"; deferredUntil: string | null; issues: unknown[];
+};
 function enrichBody(result: unknown, columns: number) {
   const report = result as EnrichmentResult;
+  if (report.status === "deferred") {
+    return [
+      `Paused until ${report.deferredUntil}; ${count(report.deferred)} activities are queued.`,
+      "Garmin throttled an earlier run. Rerun footon garmin enrich after the cooldown.",
+    ].map(line => block(line, columns)).join("\n");
+  }
   return [
     `${count(report.enriched)} of ${count(report.requested)} ${report.requested === 1 ? "activity" : "activities"} enriched${report.failed ? `, ${count(report.failed)} failed` : ""}`,
-    `${count(report.remaining)} activities still need detail. Rerun footon garmin enrich to continue.`,
+    report.deferredUntil
+      ? `Garmin kept throttling; paused until ${report.deferredUntil} with ${count(report.deferred)} deferred.`
+      : `${count(report.remaining)} activities still need detail. Rerun footon garmin enrich to continue.`,
     ...(report.issues.length ? [`${count(report.issues.length)} issues; use --json for details.`] : []),
   ].map(line => block(line, columns)).join("\n");
+}
+
+function syncBody(report: SyncReport & { enrichment?: EnrichmentResult }, columns: number) {
+  const totals = report.totals;
+  const lines = [
+    `${report.dryRun ? "Dry run: " : ""}${report.range.startDate} to ${report.range.endDate}`,
+    `Records: ${count(totals.imported)} imported, ${count(totals.updated)} updated, ${count(totals.unchanged)} unchanged, ${count(totals.failed)} failed`,
+    `Datasets: ${Object.entries(report.outcomes).map(([dataset, outcome]) => `${dataset} ${outcome}`).join(" · ")}`,
+  ];
+  const enrichment = report.enrichment;
+  if (enrichment?.status === "deferred") {
+    lines.push(`Enrichment paused until ${enrichment.deferredUntil}; ${count(enrichment.deferred)} activities queued`);
+  } else if (enrichment) {
+    lines.push(`Enrichment: ${count(enrichment.enriched)} of ${count(enrichment.requested)} activities${enrichment.failed ? `, ${count(enrichment.failed)} failed` : ""} · ${count(enrichment.remaining)} remaining${enrichment.deferredUntil ? ` · paused until ${enrichment.deferredUntil}` : ""}`);
+  }
+  if (report.issues.length) lines.push(`Issues: ${count(report.issues.length)}. Use --json for details.`);
+  return lines.map(line => block(line, columns)).join("\n");
 }
 
 type MetricsResult = {
@@ -360,6 +388,7 @@ export function resultBody(command: Command, result: unknown, columns: number, o
   if (command.name === "garmin enrich") return enrichBody(result, columns);
   if (command.name === "garmin metrics") return metricsBody(result, columns);
   if (command.name === "garmin backfill") return historyBody(result as SyncReport, columns);
+  if (command.name === "garmin sync") return syncBody(result as SyncReport & { enrichment?: EnrichmentResult }, columns);
   return dataLines(result, columns).join("\n");
 }
 

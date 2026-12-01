@@ -40,6 +40,8 @@ Run `footon --help` for the command list or `footon <group or command> --help` f
 | `vitals` | Record, correct, list, and summarize observations; imported rows cannot be edited as manual records. |
 | `provider`, `garmin` | Configure optional integrations, import Garmin history, enrich activity detail, import VO2 max and training readiness, and inspect query coverage. |
 
+`footon garmin sync` imports the recent window and then enriches a bounded batch of activities with Garmin laps, zones, and weather, so a scheduled run keeps detail current and drains the historical backlog over time. `scripts/install-systemd-timer.sh <athlete>` installs a per-user systemd timer for unattended sync; it needs neither Hermes nor an interactive session.
+
 ## State and providers
 
 Default state directory: `$XDG_DATA_HOME/footon` if `XDG_DATA_HOME` is absolute, otherwise `~/.local/share/footon`. Set `FOOTON_HOME` for a separate installation. `FOOTON_DB_PATH` overrides only the SQLite path; use a separate **home** as well when credentials or tokens must be isolated. CLI and MCP must run as the same OS user with the same effective state paths to share records. `foot.sqlite` is authoritative for athletes, sender mappings, domain data, and provider binding/coverage. No adapters seed users. `settings.json` is optional, written atomically with owner-only permissions, and stores the shared USDA key and per-athlete Final Surge credentials. Garmin tokens use `garmin/<athlete-id>/garmin_tokens.json` under the state directory. Treat all of these files as private. Use a dedicated state directory you own; do not put it in a shared writable directory.

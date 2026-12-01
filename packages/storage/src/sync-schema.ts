@@ -9,6 +9,8 @@ export const syncState = sqliteTable("sync_state", {
   lastAttemptAt: text("last_attempt_at").notNull(),
   status: text("status").notNull(),
   lastError: text("last_error"),
+  /** Set when a run stopped on provider throttling; later runs skip until then. */
+  deferredUntil: text("deferred_until"),
 }, table => [
   primaryKey({ columns: [table.userId, table.provider, table.dataset] }),
   index("sync_state_user_provider").on(table.userId, table.provider),

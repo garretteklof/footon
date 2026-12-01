@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
 import { addAthlete, addSenderMapping, databaseHealth, finalSurgeCredentials, garminTokenPath, getSyncFreshness, listAthletes, listSenderMappings, loadSettings, migrateStorage, openStorage, openStorageReadOnly, removeAthlete, removeSenderMapping, resolveDatabasePath, saveSettings, selectAthlete, updateAthlete, type Athlete, type FootonDb } from "@footon/storage";
-import { ACTIVITY_TYPES, checkFinalSurge, getActivityDetail, getAthleteProfile, getCompletedActivities, getCompletedActivity, getLatestCompletedActivity, recordCompletedActivity, setAthleteProfile, summarizeTrainingRange, summarizeTrainingWeek, trainingPlan, type AthleteProfileInput } from "@footon/blocks";
+import { ACTIVITY_TYPES, checkFinalSurge, countCompletedActivities, getActivityDetail, getAthleteProfile, getCompletedActivities, getCompletedActivity, getLatestCompletedActivity, recordCompletedActivity, setAthleteProfile, summarizeTrainingRange, summarizeTrainingWeek, trainingPlan, type AthleteProfileInput } from "@footon/blocks";
 import { FoodDataCentralClient, dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
 import { VITALS_METRICS, deleteManualObservation, getLatestObservation, getObservations, observationInputSchema, recordObservation, summarizeVitals, updateManualObservation } from "@footon/vitals";
 import { FileTokenStore } from "@footon/garmin";
-import { SYNC_DATASETS, bindGarminAccount, enrichGarminActivities, getGarminBinding, requireGarminAccount, runGarminHistorySync, runGarminIncrementalSync, syncGarminMetrics } from "@footon/sync";
-import { authenticateGarmin, loadGarmin } from "./garmin";
+import { DEFAULT_ENRICH_LIMIT, MAX_ENRICH_LIMIT, SYNC_DATASETS, bindGarminAccount, enrichGarminActivities, getGarminBinding, getGarminEnrichment, requireGarminAccount, runGarminHistorySync, runGarminIncrementalSync, syncGarminMetrics } from "@footon/sync";
+import { authenticateGarmin, loadGarmin, withGarminLock } from "./garmin";
 import { activeAthlete, resolveCliAthlete, saveAthleteId, savedAthleteId, type AthleteContext } from "./athlete-context";
 
 export type Flags = Record<string, string | boolean | undefined>;
@@ -98,6 +98,10 @@ function localDoctor(flags: Flags, _prompt?: Prompt, context?: (selected: Athlet
     const garmin = selected ? (getGarminBinding(db, selected.id) ? "bound_not_checked" : "not_bound") : "select_athlete";
     const finalSurge = selected ? (finalSurgeCredentials(settings, selected.id) ? "configured_not_checked" : "not_configured") : "select_athlete";
     const ledger = selected ? getSyncFreshness(db, selected.id, "garmin", "activities", { startDate: Temporal.PlainDate.from(today(selected)).subtract({ days: 6 }).toString(), endDate: today(selected) }) : null;
+    const enrichment = selected ? (() => {
+      const progress = getGarminEnrichment(db, selected.id);
+      return { enriched: countCompletedActivities(db, selected.id) - progress.backlog, ...progress };
+    })() : null;
     const tokenPath = selected && garminTokenPath(selected.id);
     const tokenPresent = !!tokenPath && existsSync(tokenPath);
     if (live === "fdc") await foods()!.searchFoods("oats", 1);
@@ -111,7 +115,7 @@ function localDoctor(flags: Flags, _prompt?: Prompt, context?: (selected: Athlet
       if (!selected) throw new Error("Choose an athlete for Final Surge diagnostics");
       await probeFinalSurge(db, selected);
     }
-    return { ok: true, database, athleteCount: athletes.length, athlete: selected?.id ?? null, integrations: { fdc, garmin, finalSurge, tokenPresent, garminActivityCoverage: ledger }, ...(live ? { providerCheck: { provider: live, status: "reachable" } } : {}) };
+    return { ok: true, database, athleteCount: athletes.length, athlete: selected?.id ?? null, integrations: { fdc, garmin, finalSurge, tokenPresent, garminActivityCoverage: ledger, garminEnrichment: enrichment }, ...(live ? { providerCheck: { provider: live, status: "reachable" } } : {}) };
   });
 }
 function planInput(user: Athlete) {
@@ -255,8 +259,11 @@ export const commands: Command[] = [
     if (all && (from !== undefined || to !== undefined)) throw new Error("Choose --all or --from/--to, not both");
     if (!all && (from === undefined || to === undefined)) throw new Error("Provide --all or both --from and --to");
     const dryRun = f["dry-run"] === true;
-    const garmin = await loadGarmin(garminTokenPath(u.id), dryRun);
-    return runGarminHistorySync({ db, user: u, garmin, dryRun, onProgress: progress, ...(all ? { all: true } : { range: dateRange(f) }) });
+    const tokenPath = garminTokenPath(u.id);
+    return withGarminLock(tokenPath, async () => {
+      const garmin = await loadGarmin(tokenPath, dryRun);
+      return runGarminHistorySync({ db, user: u, garmin, dryRun, onProgress: progress, ...(all ? { all: true } : { range: dateRange(f) }) });
+    });
   }),
   scoped("garmin enrich", "Fetch Garmin laps, zone times, and weather for unenriched activities", [
     { ...field("from","Start date (YYYY-MM-DD)") }, { ...field("to","End date (YYYY-MM-DD)") },
@@ -264,13 +271,35 @@ export const commands: Command[] = [
   ], true, async (db,u,f,_prompt,progress) => {
     if ((value(f,"from") === undefined) !== (value(f,"to") === undefined)) throw new Error("Provide both --from and --to, or neither");
     const range = value(f,"from") === undefined ? undefined : dateRange(f);
-    const garmin = await loadGarmin(garminTokenPath(u.id), false);
-    return enrichGarminActivities({ db, user: u, garmin, limit: value(f,"limit") === undefined ? 25 : integer(f,"limit",1,200), ...(range ? { range } : {}), onProgress: progress });
+    const tokenPath = garminTokenPath(u.id);
+    return withGarminLock(tokenPath, async () => {
+      const garmin = await loadGarmin(tokenPath, false);
+      return enrichGarminActivities({ db, user: u, garmin, limit: value(f,"limit") === undefined ? DEFAULT_ENRICH_LIMIT : integer(f,"limit",1,MAX_ENRICH_LIMIT), ...(range ? { range } : {}), onProgress: progress });
+    });
   }),
   scoped("garmin metrics", "Import Garmin VO2 max and training readiness", [field("days","Lookback days (default 7)")], true, async (db,u,f,_prompt,progress) => {
-    const garmin = await loadGarmin(garminTokenPath(u.id), false);
-    return syncGarminMetrics({ db, user: u, garmin, days: value(f,"days") === undefined ? 7 : integer(f,"days",1,3650), onProgress: progress });
+    const tokenPath = garminTokenPath(u.id);
+    return withGarminLock(tokenPath, async () => {
+      const garmin = await loadGarmin(tokenPath, false);
+      return syncGarminMetrics({ db, user: u, garmin, days: value(f,"days") === undefined ? 7 : integer(f,"days",1,3650), onProgress: progress });
+    });
   }),
-  scoped("garmin sync", "Run incremental Garmin sync", [field("days","Recent lookback days"),{name:"dry-run",description:"Preview without local writes",boolean:true}],f=>!f["dry-run"],async(db,u,f)=>runGarminIncrementalSync({db,user:u,lookbackDays:f.days?integer(f,"days",1,3660):undefined,garmin:await loadGarmin(garminTokenPath(u.id),!!f["dry-run"]),dryRun:!!f["dry-run"]})),
+  scoped("garmin sync", "Run incremental Garmin sync and enrich new activities", [
+    field("days","Recent lookback days"),
+    field("enrich-limit","Activities to enrich per run (default 25)"),
+    {name:"no-enrich",description:"Skip activity detail enrichment",boolean:true},
+    {name:"dry-run",description:"Preview without local writes",boolean:true},
+  ],f=>!f["dry-run"],async(db,u,f,_prompt,progress)=>{
+    const dryRun = f["dry-run"] === true;
+    const tokenPath = garminTokenPath(u.id);
+    return withGarminLock(tokenPath, async () => {
+      const garmin = await loadGarmin(tokenPath, dryRun);
+      const report = await runGarminIncrementalSync({ db, user: u, lookbackDays: f.days ? integer(f,"days",1,3660) : undefined, garmin, dryRun });
+      if (dryRun || f["no-enrich"] === true) return report;
+      const limit = value(f,"enrich-limit") === undefined ? DEFAULT_ENRICH_LIMIT : integer(f,"enrich-limit",1,MAX_ENRICH_LIMIT);
+      const enrichment = await enrichGarminActivities({ db, user: u, garmin, limit, onProgress: progress });
+      return { ...report, enrichment };
+    });
+  }),
   scoped("garmin coverage", "Inspect sync coverage without contacting Garmin", dates,false,(db,u,f)=>Object.fromEntries(SYNC_DATASETS.map(d=>[d,getSyncFreshness(db,u.id,"garmin",d,dateRange(f))]))),
 ];

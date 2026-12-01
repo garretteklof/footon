@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
 import type { FootonDb } from "@footon/storage";
 import * as z from "zod/v4";
 import { completedActivities } from "./db/athlete-schema";
@@ -223,6 +223,11 @@ export function getCompletedActivities(db: FootonDb, userId: string, range: Comp
   const query = db.select().from(completedActivities).where(and(...conditions))
     .orderBy(asc(completedActivities.startedAt), asc(completedActivities.activityType), asc(completedActivities.id));
   return (limit === undefined ? query : query.limit(limit)).all().map(fromRow);
+}
+
+export function countCompletedActivities(db: FootonDb, userId: string): number {
+  return db.select({ count: sql<number>`count(*)` }).from(completedActivities)
+    .where(eq(completedActivities.userId, userId)).get()?.count ?? 0;
 }
 
 export function getLatestCompletedActivity(db: FootonDb, userId: string): CompletedActivity | undefined {

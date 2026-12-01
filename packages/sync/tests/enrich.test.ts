@@ -31,7 +31,7 @@ function fixture() {
   return { db: storage.db, sqlite: storage.sqlite, users, activity };
 }
 
-function fakeEnrich(options: { rateLimitOnce?: boolean } = {}) {
+function fakeEnrich(options: { rateLimitOnce?: boolean; alwaysLimited?: boolean } = {}) {
   const calls: string[] = [];
   let limited = options.rateLimitOnce ? 1 : 0;
   const garmin: GarminEnrichClient = {
@@ -42,6 +42,7 @@ function fakeEnrich(options: { rateLimitOnce?: boolean } = {}) {
     activities: {
       splits: async id => {
         calls.push(`splits:${id}`);
+        if (options.alwaysLimited) throw new GarminRateLimitError("rate limited", 30);
         if (limited > 0) { limited--; throw new GarminRateLimitError("rate limited", 0); }
         return { lapDTOs: [
           { distance: 1609.34, duration: 480.5, movingDuration: 470.2, averageHR: 140, maxHR: 165, elevationGain: 12.4, calories: 90.4, averageRunCadence: 160.2, averagePower: 240, maxPower: 300 },
@@ -75,10 +76,10 @@ test("enriches enriched-free activities once with laps, zones, and metric weathe
   const source = fakeEnrich();
   const progress: string[] = [];
   const report = await enrichGarminActivities({
-    db: x.db, user: x.users[0], garmin: source.garmin, limit: 1, onProgress: message => progress.push(message),
+    db: x.db, user: x.users[0], garmin: source.garmin, limit: 1, paceMs: 0, onProgress: message => progress.push(message),
   });
 
-  expect(report).toMatchObject({ requested: 1, enriched: 1, failed: 0 });
+  expect(report).toMatchObject({ requested: 1, enriched: 1, failed: 0, deferred: 0, status: "partial" });
   expect(report.remaining).toBe(1);
   expect(source.calls.sort()).toEqual(["hr:202", "power:202", "splits:202", "weather:202"]);
   expect(progress[0]).toContain("2026-11-29");
@@ -91,10 +92,10 @@ test("enriches enriched-free activities once with laps, zones, and metric weathe
   expect(detail?.zones.power).toEqual([{ zone: 2, seconds: 300, lowBoundary: 283 }]);
   expect(detail?.weather).toMatchObject({ temperatureC: 7.2, apparentTemperatureC: 3.3, humidityPercent: 93, windSpeedKph: 20.9, windDirection: "n", condition: "Cloudy", station: "KMDW" });
 
-  const again = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, limit: 1 });
-  expect(again).toMatchObject({ requested: 1, enriched: 1, remaining: 0 });
-  const third = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin });
-  expect(third).toMatchObject({ requested: 0, enriched: 0, remaining: 0 });
+  const again = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, limit: 1, paceMs: 0 });
+  expect(again).toMatchObject({ requested: 1, enriched: 1, remaining: 0, status: "complete" });
+  const third = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, paceMs: 0 });
+  expect(third).toMatchObject({ requested: 0, enriched: 0, remaining: 0, status: "complete" });
 });
 
 test("enrichment keeps failures queued and retries rate limits", async () => {
@@ -102,17 +103,66 @@ test("enrichment keeps failures queued and retries rate limits", async () => {
   const activity = x.activity(301, "2026-11-29T15:00:00Z");
   const waits: number[] = [];
   const source = fakeEnrich({ rateLimitOnce: true });
-  const report = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, wait: async ms => { waits.push(ms); } });
+  const report = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, paceMs: 0, wait: async ms => { waits.push(ms); } });
   expect(waits).toEqual([0]);
   expect(report).toMatchObject({ enriched: 1, failed: 0, remaining: 0 });
   expect(getActivityDetail(x.db, "alice", activity.id)?.laps).toHaveLength(2);
 
   const broken: GarminEnrichClient = { ...source.garmin, activities: { ...source.garmin.activities, splits: async () => { throw new Error("boom"); } } };
   const other = x.activity(302, "2026-11-28T15:00:00Z");
-  const failed = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: broken });
+  const failed = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: broken, paceMs: 0 });
   expect(failed).toMatchObject({ requested: 1, enriched: 0, failed: 1, remaining: 1 });
   expect(failed.issues[0]).toMatchObject({ activityId: other.id });
   expect(getActivityDetail(x.db, "alice", other.id)).toBeUndefined();
+});
+
+test("paces requests one at a time instead of firing them in parallel", async () => {
+  const x = fixture();
+  x.activity(401, "2026-11-29T15:00:00Z");
+  x.activity(402, "2026-11-28T15:00:00Z");
+  const source = fakeEnrich();
+  const waits: number[] = [];
+  await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, limit: 2, paceMs: 150, wait: async ms => { waits.push(ms); } });
+  expect(source.calls).toEqual(["splits:401", "hr:401", "power:401", "weather:401", "splits:402", "hr:402", "power:402", "weather:402"]);
+  expect(waits.filter(ms => ms === 150)).toHaveLength(8);
+});
+
+test("a sustained throttle suspends the batch and defers the backlog", async () => {
+  const x = fixture();
+  x.activity(501, "2026-11-29T15:00:00Z");
+  x.activity(502, "2026-11-28T15:00:00Z");
+  const source = fakeEnrich({ alwaysLimited: true });
+  const now = new Date("2026-11-30T12:00:00Z");
+  const waits: number[] = [];
+  const report = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, paceMs: 0, now, wait: async ms => { waits.push(ms); } });
+
+  expect(report).toMatchObject({ enriched: 0, failed: 0, deferred: 2, remaining: 2, status: "failed" });
+  expect(report.deferredUntil).toBe("2026-11-30T12:01:00.000Z");
+  expect(waits).toEqual([30_000, 30_000, 30_000]);
+  expect(source.calls).toEqual(["splits:501", "splits:501", "splits:501", "splits:501"]);
+
+  const state = x.sqlite.query("SELECT status, deferred_until FROM sync_state WHERE dataset = 'activity_detail'").all() as { status: string; deferred_until: string }[];
+  expect(state).toEqual([{ status: "failed", deferred_until: "2026-11-30T12:01:00.000Z" }]);
+
+  // Inside the cooldown the next run makes no provider request at all.
+  source.calls.length = 0;
+  const cooled = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, paceMs: 0, now: new Date("2026-11-30T12:00:30Z") });
+  expect(cooled).toMatchObject({ requested: 0, enriched: 0, deferred: 2, remaining: 2, status: "deferred" });
+  expect(source.calls).toEqual([]);
+
+  // After the cooldown work resumes where it stopped.
+  const resumed = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: fakeEnrich().garmin, paceMs: 0, now: new Date("2026-11-30T12:02:00Z") });
+  expect(resumed).toMatchObject({ enriched: 2, remaining: 0, status: "complete" });
+});
+
+test("an existing cooldown defers without touching the provider", async () => {
+  const x = fixture();
+  x.activity(601, "2026-11-29T15:00:00Z");
+  x.sqlite.query("INSERT INTO sync_state (user_id, provider, dataset, last_attempt_at, status, deferred_until) VALUES ('alice','garmin','activity_detail','2026-11-30T11:55:00.000Z','failed','2026-11-30T13:00:00.000Z')").run();
+  const source = fakeEnrich();
+  const report = await enrichGarminActivities({ db: x.db, user: x.users[0], garmin: source.garmin, paceMs: 0, now: new Date("2026-11-30T12:00:00Z") });
+  expect(report).toMatchObject({ requested: 0, deferred: 1, remaining: 1, status: "deferred", deferredUntil: "2026-11-30T13:00:00.000Z" });
+  expect(source.calls).toEqual([]);
 });
 
 test("weather conversion follows the Garmin measurement system", () => {
