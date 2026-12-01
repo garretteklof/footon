@@ -14,7 +14,7 @@ Group help lists immediate children; command help lists accepted options and an 
 | Group | Commands |
 | --- | --- |
 | `athlete` | `add`, `list`, `show`, `edit`, `remove`, `use`, `current`, `clear`; `goal`, `record`, `race`, `identity` each have `list`, `add`, `remove`. |
-| `training` | `add`, `list`, `detail`, `summary`, `week`, `plan` |
+| `training` | `add`, `list`, `detail`, `summary`, `trends`, `analyze`, `similar`, `compare`, `week`, `plan` |
 | `food` | `search`, `log`, `edit`, `remove`, `day` |
 | `vitals` | `add`, `edit`, `remove`, `list`, `latest`, `summary` |
 | `integrations` | `fdc` and `final-surge`: `set`, `check`, `clear`; `garmin`: `auth`, `bind`, `check`, `probe`, `capabilities`. |
@@ -42,6 +42,10 @@ footon training list --from 2024-01-01 --to 2026-11-30
 footon training list --from 2024-01-01 --to 2026-11-30 --limit 25 --units imperial
 footon training list --from 2024-01-01 --to 2026-11-30 --details
 footon training summary --from 2020-01-01 --to 2026-12-31
+footon training trends --from 2026-01-01 --to 2026-11-30 --bucket month
+footon training analyze --id <activity-uuid>
+footon training similar --id <activity-uuid> --limit 5
+footon training compare --id <target-uuid> --against <reference-uuid>
 ```
 
 `training list` prints an aligned table of local date, activity, distance, moving time, pace, and average heart rate. `--units metric|imperial` switches distance and pace, `--limit` caps the rows shown (default 100), and `--all` returns the whole range. `--details` adds every stored field below the table. `--json` always returns the complete records, so the table options never change machine output. `training summary` aggregates an arbitrary range without listing activities: activity and active-day counts, distance, moving and elapsed time, elevation, per-type counts, average pace, and heart rate.
@@ -54,6 +58,8 @@ footon training detail --id <activity> --units imperial
 ```
 
 `sync enrich` works through a bounded queue of activities that have no stored detail yet, so rerunning it resumes where it stopped; `--from`/`--to` restrict the queue to a local-date range and `--limit` caps each run at 200. `training detail` reads only local records and says so when the activity has not been enriched.
+
+The four training-intelligence commands are read-only and calculate from stored runs and observations; they never contact Garmin or fetch a plan. `trends` defaults to the 28 dates ending yesterday and accepts an optional week/month bucket; date coverage describes successful Garmin activity queries, not guaranteed complete training. `analyze` defaults to the latest run and reports unknown when stored laps cannot support a pattern. `similar` ranks prior same-source runs (default five, maximum twenty), and `compare` reports signed descriptive differences without causal fitness claims. Missing data stays unavailable rather than becoming zero. `--units metric|imperial` changes human-readable distance and pace only; JSON values retain canonical units.
 
 `sync import` runs the incremental import and then one bounded enrichment batch, so recent activities gain detail on the same run and older ones are picked up batch by batch. `--enrich-limit` changes the batch size (default 25, max 200) and `--no-enrich` imports only. If Garmin keeps throttling, the run stops, records a cooldown, and later runs stay quiet until it ends instead of retrying blindly. Only one Garmin command runs per athlete at a time.
 

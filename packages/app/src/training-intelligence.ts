@@ -174,13 +174,14 @@ export function findSimilarWorkouts(ctx: AppContext, athlete: Athlete, query: Fi
     const target = readRunningInput(db, athlete.id, query.activityId);
     if (!target) return null;
     const history = readRunningInputs(db, athlete.id, { startDate: addDays(target.activity.localDate, -365), endDate: addDays(target.activity.localDate, -1) });
-    return { target, ranked: rankSimilarWorkouts(target, history, query.limit ?? 5) };
+    return { target, history };
   });
   if (!result) return null;
+  const ranked = rankSimilarWorkouts(result.target, result.history, query.limit ?? 5);
   return {
-    schemaVersion: 1, status: result.ranked.status, ...(result.ranked.reason ? { reason: result.ranked.reason } : {}),
-    target: publicRun(result.target), candidateCount: result.ranked.candidateCount,
-    matches: result.ranked.matches.map(match => ({
+    schemaVersion: 1, status: ranked.status, ...(ranked.reason ? { reason: ranked.reason } : {}),
+    target: publicRun(result.target), candidateCount: ranked.candidateCount,
+    matches: ranked.matches.map(match => ({
       activity: publicActivity(match.activity),
       score: match.score, match: { distancePenalty: match.distancePenalty, terrainPenalty: match.terrainPenalty, shapePenalty: match.shapePenalty },
       paceSecondsPerKm: match.paceSecondsPerKm, pattern: match.pattern,

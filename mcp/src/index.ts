@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
-import { createFoodClient, getTrainingEvidence, getTrainingPlan } from "@footon/app";
+import { analyzeWorkout, compareWorkouts, createFoodClient, findSimilarWorkouts, getTrainingEvidence, getTrainingPlan, getTrainingTrends } from "@footon/app";
 import { resolveTrustedSender } from "./identity";
 import { openStorage, resolveFootonHome, type Athlete } from "@footon/storage";
 import { dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
@@ -115,6 +115,52 @@ server.registerTool("get_training_metrics", {
     };
   };
   return { vo2max: latest("vo2max"), training_readiness: latest("training_readiness") };
+}));
+
+const trainingTrendsInput = z.object({
+  startDate: z.iso.date().optional(), endDate: z.iso.date().optional(), bucket: z.enum(["week", "month"]).default("week"),
+}).strict().refine(({ startDate, endDate }) => {
+  if (startDate === undefined || endDate === undefined) return startDate === undefined && endDate === undefined;
+  return startDate <= endDate && Temporal.PlainDate.from(startDate).until(endDate).days <= 365;
+}, "Provide an ordered range of at most 366 inclusive dates, or omit both dates");
+
+server.registerTool("get_training_trends", {
+  description: "Read-only running volume, rolling windows, provider-reported intensity schemes, physiology baselines, and query coverage for the trusted sender. Coverage is not proof of complete training; at most 366 requested dates.",
+  inputSchema: trainingTrendsInput,
+}, ({ startDate, endDate, bucket }, ctx) => forSender(ctx, user => {
+  const trends = getTrainingTrends(app, user, { startDate, endDate, bucket });
+  const capSchemes = (axis: typeof trends.intensity.heartRate) => ({
+    ...axis, schemeCount: axis.schemes.length, schemesTruncated: axis.schemes.length > 5, schemes: axis.schemes.slice(0, 5),
+  });
+  return { ...trends, intensity: { ...trends.intensity, heartRate: capSchemes(trends.intensity.heartRate), power: capSchemes(trends.intensity.power) } };
+}));
+
+server.registerTool("analyze_workout", {
+  description: "Analyze one stored run for the trusted sender. Split patterns are limited evidence-based inferences, not workout intent; missing or incomplete detail remains unknown. At most 20 segments are returned, but classification uses all stored laps.",
+  inputSchema: z.object({ activityId: z.string().uuid().optional() }).strict(),
+}, ({ activityId }, ctx) => forSender(ctx, user => {
+  const analysis = analyzeWorkout(app, user, { activityId });
+  if (!analysis || analysis.status !== "available") return analysis;
+  const segments = analysis.structure.segments;
+  return { ...analysis, structure: { ...analysis.structure, segments: segments.slice(0, 20), segmentCount: segments.length, segmentsTruncated: segments.length > 20 } };
+}));
+
+server.registerTool("find_similar_workouts", {
+  description: "Rank prior same-source runs by distance, terrain, and inferred split shape for the trusted sender. Pace is shown as an outcome, not a ranking input; at most 10 matches.",
+  inputSchema: z.object({ activityId: z.string().uuid(), limit: z.number().int().min(1).max(10).default(5) }).strict(),
+}, ({ activityId, limit }, ctx) => forSender(ctx, user => findSimilarWorkouts(app, user, { activityId, limit })));
+
+server.registerTool("compare_workouts", {
+  description: "Compare two stored runs owned by the trusted sender using signed descriptive differences. No causal fitness claim; later references are descriptive, and lap sequences are omitted.",
+  inputSchema: z.object({ activityId: z.string().uuid(), againstId: z.string().uuid() }).strict(),
+}, ({ activityId, againstId }, ctx) => forSender(ctx, user => {
+  const comparison = compareWorkouts(app, user, { activityId, againstId });
+  if (!comparison) return null;
+  const omitSegments = (structure: typeof comparison.structures.target) => {
+    const { segments, ...summary } = structure;
+    return { ...summary, segmentCount: segments.length };
+  };
+  return { ...comparison, structures: { target: omitSegments(comparison.structures.target), reference: omitSegments(comparison.structures.reference) } };
 }));
 
 server.registerTool("search_foods", {

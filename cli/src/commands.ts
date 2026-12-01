@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { addAthlete, addSenderMapping, databaseHealth, finalSurgeCredentials, garminTokenPath, getSyncFreshness, listAthletes, listSenderMappings, loadSettings, migrateStorage, openStorage, openStorageReadOnly, recoverDeadGarminClaim, removeAthlete, removeSenderMapping, resolveFootonHome, selectAthlete, updateAthlete, type Athlete, type FootonDb } from "@footon/storage";
-import { authenticateGarminIntegration, bindGarmin, checkGarminIntegration, checkGarminPersonal, clearPersonalKey, configureSyncSchedule, createFoodClient, garminCapabilities, GARMIN_PERSONAL_KEY_SETTINGS, getSyncStatus, getTrainingEvidence, getTrainingPlan, hasPersonalKey, runDueSync, runGarminSync, updateAppSettings, withGarminClaim, type AppContext } from "@footon/app";
+import { analyzeWorkout, authenticateGarminIntegration, bindGarmin, checkGarminIntegration, checkGarminPersonal, clearPersonalKey, compareWorkouts, configureSyncSchedule, createFoodClient, findSimilarWorkouts, garminCapabilities, GARMIN_PERSONAL_KEY_SETTINGS, getSyncStatus, getTrainingEvidence, getTrainingPlan, getTrainingTrends, hasPersonalKey, runDueSync, runGarminSync, updateAppSettings, withGarminClaim, type AppContext } from "@footon/app";
 import { ACTIVITY_TYPES, checkFinalSurge, countCompletedActivities, getActivityDetail, getAthleteProfile, getCompletedActivities, getCompletedActivity, getLatestCompletedActivity, recordCompletedActivity, setAthleteProfile, summarizeTrainingRange, type AthleteProfileInput } from "@footon/blocks";
 import { dailySummary, deleteEntry, logFood, updateEntry } from "@footon/fuel";
 import { VITALS_METRICS, deleteManualObservation, getLatestObservation, getObservations, observationInputSchema, recordObservation, summarizeVitals, updateManualObservation } from "@footon/vitals";
@@ -47,6 +47,11 @@ function integer(flags: Flags, key: string, min: number, max: number) {
   const n = num(flags,key);
   if (n === undefined || !Number.isInteger(n) || n < min || n > max) throw new Error(`--${key} must be an integer from ${min} to ${max}`);
   return n;
+}
+function activityId(flags: Flags, key: string) {
+  const id = need(flags, key);
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) throw new Error(`--${key} must be a UUID`);
+  return id;
 }
 function date(v: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error("Use YYYY-MM-DD for dates");
@@ -209,6 +214,13 @@ export const commands: Command[] = [
     return getCompletedActivities(db,u.id,{...dateRange(f),activityType:value(f,"type") as typeof ACTIVITY_TYPES[number] | undefined},limit);
   }),
   scoped("training summary", "Summarize completed activities over a range", [...dates,opts.atype,units],false,(db,u,f)=>summarizeTrainingRange(db,u.id,{...dateRange(f),activityType:value(f,"type") as typeof ACTIVITY_TYPES[number] | undefined})),
+  scoped("training trends", "Review logged running volume, query coverage, intensity schemes, and available physiology", [field("from", "Start date (YYYY-MM-DD)"),field("to", "End date (YYYY-MM-DD)"),field("bucket", "Bucket interval", false, ["week", "month"]),units],false,(db,u,f)=>getTrainingTrends(appContext(db),u,{...optionalRange(f),bucket:value(f,"bucket") as "week"|"month"|undefined})),
+  scoped("training analyze", "Analyze one stored run's split structure and available context", [field("id", "Activity UUID"),units],false,(db,u,f)=>{
+    const id = value(f,"id");
+    return analyzeWorkout(appContext(db),u,id === undefined ? {} : { activityId:activityId(f,"id") });
+  }),
+  scoped("training similar", "Find prior runs similar to a stored run", [field("id", "Target activity UUID", true),field("limit", "Maximum matches (default 5, max 20)"),units],false,(db,u,f)=>findSimilarWorkouts(appContext(db),u,{activityId:activityId(f,"id"),limit:value(f,"limit") === undefined ? undefined : integer(f,"limit",1,20)})),
+  scoped("training compare", "Compare two stored runs using signed differences and comparability context", [field("id", "Target activity UUID", true),field("against", "Reference activity UUID", true),units],false,(db,u,f)=>compareWorkouts(appContext(db),u,{activityId:activityId(f,"id"),againstId:activityId(f,"against")})),
   scoped("training detail", "Show one activity with Garmin laps, zones, and weather", [field("id","Activity ID (default: latest activity)"),units],false,(db,u,f)=>{
     const requested = value(f,"id");
     const activity = requested === undefined ? getLatestCompletedActivity(db,u.id) : getCompletedActivity(db,u.id,requested);

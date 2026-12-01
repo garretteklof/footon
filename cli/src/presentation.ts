@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Athlete } from "@footon/storage";
 import type { ActivityDetail, CompletedActivity } from "@footon/blocks";
-import type { GarminCapability, SyncStatus } from "@footon/app";
+import type { GarminCapability, SimilarWorkoutsResult, SyncStatus, TrainingTrends, WorkoutAnalysisResult, WorkoutComparisonResult } from "@footon/app";
 import type { SyncReport } from "@footon/sync";
 import type { AthleteContext } from "./athlete-context";
 import { commands, type Command } from "./commands";
@@ -224,6 +224,75 @@ type RangeSummary = {
   averagePaceSecondsPerKm: number | null; averageHeartRateBpm: number | null; maxHeartRateBpm: number | null;
 };
 
+function trendsBody(result: TrainingTrends, columns: number, units: "metric" | "imperial") {
+  const lines = [`${result.range.startDate} to ${result.range.endDate} · ${result.range.bucket} buckets · ${result.range.dateBasis} · ${result.range.timezone}${result.range.incomplete ? " · incomplete" : ""}`];
+  for (const bucket of result.buckets) lines.push(
+    `${bucket.startDate}–${bucket.endDate}${bucket.partialPeriod ? " · partial period" : ""}: Runs ${count(bucket.runs)} on ${count(bucket.loggedDates)} logged days · ${distance(bucket.distanceMeters, units)} · moving ${bucket.movingSeconds === null ? "–" : duration(bucket.movingSeconds)} · pace ${bucket.movingPaceSecondsPerKm === null ? "–" : pace(bucket.movingPaceSecondsPerKm, units)} · known distance ${bucket.runsWithDistance}/${bucket.runs}, moving ${bucket.runsWithMovingTime}/${bucket.runs}, pace pairs ${bucket.runsWithMovingPace}/${bucket.runs} · query ${bucket.coverage.queriedDays}/${bucket.coverage.calendarDays} days`,
+  );
+  const last = result.rolling.at(-1);
+  if (last) {
+    const windows: { days: number; volume: typeof last.days7 }[] = [
+      { days: 7, volume: last.days7 }, { days: 28, volume: last.days28 }, { days: 84, volume: last.days84 },
+    ];
+    lines.push(`Latest rolling totals: ${windows.map(({ days, volume }) => `${days}d ${volume.runs} runs · ${distance(volume.distanceMeters, units)}`).join(" · ")}`);
+  }
+  for (const [label, axis] of [["HR", result.intensity.heartRate], ["Power", result.intensity.power]] as const) {
+    lines.push(`${label} intensity: ${count(axis.runsWithUsableZones)}/${count(result.intensity.eligibleRuns)} runs with usable zones · ${count(axis.schemes.length)} distinct schemes`);
+    for (const scheme of axis.schemes) lines.push(`  ${label} ${scheme.signature.map(zone => `Z${zone.zone} ≥${zone.lowBoundary}`).join(" / ")}: ${scheme.zones.map(zone => `Z${zone.zone} ${Math.round(zone.share * 100)}%`).join(" · ")}`);
+  }
+  lines.push(`Query coverage: ${result.quality.activityQueryCoverage.queriedDays}/${result.quality.activityQueryCoverage.calendarDays} days · rolling warm-up ${result.quality.warmupDays} days`);
+  for (const vital of result.vitals) lines.push(`Physiology ${vital.metric}: ${vital.status}${vital.delta === null ? " · no delta" : ` · recent minus baseline ${vital.delta} ${vital.unit}`}`);
+  return renderLines(lines, columns);
+}
+
+function analyzeBody(result: WorkoutAnalysisResult, columns: number, units: "metric" | "imperial") {
+  if (result === null) return block("Not recorded for this athlete.", columns);
+  if (result.status === "unsupported") return block("Unsupported activity type; v1 analysis is for runs.", columns);
+  const activity = result.activity;
+  const lines = [
+    `${activity.localDate} · ${activity.id} · ${distance(activity.distanceMeters, units)} · moving ${activity.movingDurationSeconds === null ? "Not recorded" : duration(activity.movingDurationSeconds)}`,
+    `Elevation gain: ${elevation(activity.elevationGainMeters ?? undefined, units)} · average HR: ${activity.averageHeartRateBpm ?? "Not recorded"}`,
+    `Structure: ${result.structure.label}${result.structure.reason ? ` · ${result.structure.reason}` : ""} · ${result.structure.lapPattern} · ${result.structure.lapCount} laps (${result.structure.evidence.provenance})`,
+    `Pattern evidence: ${result.structure.evidence.rule ?? "no rule matched"} · distance coverage ${result.structure.evidence.lapCoverageDistance === null ? "not available" : `${Math.round(result.structure.evidence.lapCoverageDistance * 100)}%`} · moving coverage ${result.structure.evidence.lapCoverageMovingTime === null ? "not available" : `${Math.round(result.structure.evidence.lapCoverageMovingTime * 100)}%`}`,
+    ...result.structure.segments.map(segment => `  Laps ${segment.startLap}–${segment.endLap}: ${segment.role} · ${distance(segment.distanceMeters, units)} · ${duration(segment.movingSeconds)}`),
+    `Intensity context: HR ${result.intensity.heartRate.runsWithUsableZones} usable / ${result.intensity.eligibleRuns} eligible · power ${result.intensity.power.runsWithUsableZones} usable / ${result.intensity.eligibleRuns} eligible`,
+    `Detail quality: laps ${result.detailQuality.laps} · HR zones ${result.detailQuality.heartRateZones} · power zones ${result.detailQuality.powerZones} · weather ${result.detailQuality.weather}`,
+    `Weather: ${result.weather.status}${result.weather.temperatureC === null ? "" : ` · ${temperature(result.weather.temperatureC, units)}`}${result.weather.windSpeedKph === null ? "" : ` · ${windSpeed(result.weather.windSpeedKph, units)}`}`,
+    `Running baseline: ${result.baseline.status} · ${result.baseline.matches} matches / ${result.baseline.distinctDates} dates${result.baseline.pace ? ` · median ${pace(result.baseline.pace.medianSecondsPerKm, units)} · delta ${result.baseline.pace.deltaSecondsPerKm === null ? "Not available" : signed(result.baseline.pace.deltaSecondsPerKm, value => pace(value, units))}` : ""}`,
+    ...result.vitals.map(vital => `Physiology ${vital.metric}: ${vital.status} · baseline ${vital.baseline.median ?? "Not recorded"} (${vital.baseline.sampleDays} days) · recent ${vital.recent.median ?? "Not recorded"} (${vital.recent.sampleDays} days)${vital.delta === null ? " · no delta" : ` · recent minus baseline ${vital.delta} ${vital.unit}`}`),
+  ];
+  return renderLines(lines, columns);
+}
+
+function similarBody(result: SimilarWorkoutsResult | null, columns: number, units: "metric" | "imperial") {
+  if (result === null) return block("Not recorded for this athlete.", columns);
+  const lines = [`${result.candidateCount} eligible prior runs · ${result.status}${result.reason ? ` · ${result.reason}` : ""}`];
+  lines.push(...result.matches.map((match, index) => `${index + 1}. ${match.activity.localDate} · ${match.activity.id} · ${distance(match.activity.distanceMeters, units)} · ${pace(match.paceSecondsPerKm, units)} · HR ${match.activity.averageHeartRateBpm ?? "–"} · ${match.pattern} · distance ${match.match.distancePenalty.toFixed(3)}, terrain ${match.match.terrainPenalty.toFixed(3)}, shape ${match.match.shapePenalty.toFixed(3)}`));
+  return renderLines(lines, columns);
+}
+
+function signed(value: number, render: (magnitude: number) => string) {
+  return `${value > 0 ? "+" : value < 0 ? "−" : ""}${render(Math.abs(value))}`;
+}
+
+function compareBody(result: WorkoutComparisonResult | null, columns: number, units: "metric" | "imperial") {
+  if (result === null) return block("Not recorded for this athlete.", columns);
+  const lines = [
+    `Target ${result.target.localDate} · ${result.target.id} · ${distance(result.target.distanceMeters, units)}`,
+    `Reference ${result.reference.localDate} · ${result.reference.id} · ${distance(result.reference.distanceMeters, units)}`,
+    `Differences (target − reference): distance ${result.comparison.differences.distanceMeters === null ? "Not comparable" : signed(result.comparison.differences.distanceMeters, value => distance(value, units))} · moving ${result.comparison.differences.movingSeconds === null ? "Not comparable" : signed(result.comparison.differences.movingSeconds, duration)} · pace ${result.comparison.differences.paceSecondsPerKm === null ? "Not comparable" : signed(result.comparison.differences.paceSecondsPerKm, value => pace(value, units))} · HR ${result.comparison.differences.averageHeartRateBpm === null ? "Not comparable" : `${signed(result.comparison.differences.averageHeartRateBpm, value => String(value))} bpm`}`,
+    `Structure: ${result.structures.target.label} vs ${result.structures.reference.label}`,
+    `Structure evidence: target ${result.structures.target.evidence.rule ?? "none"} (${result.structures.target.evidence.provenance}) · reference ${result.structures.reference.evidence.rule ?? "none"} (${result.structures.reference.evidence.provenance})`,
+    `Target lap roles: ${result.structures.target.segments.map(segment => `${segment.startLap}–${segment.endLap} ${segment.role}`).join(", ") || "not inferred"}`,
+    `Reference lap roles: ${result.structures.reference.segments.map(segment => `${segment.startLap}–${segment.endLap} ${segment.role}`).join(", ") || "not inferred"}`,
+    `Terrain: ${result.comparison.context.terrain} · climbing density ${result.comparison.context.climbingDensityMetersPerKm.map(value => value === null ? "Not recorded" : `${value} m/km`).join(" vs ")} · weather flags: ${result.comparison.context.flags.join(", ") || "none"}`,
+    `Weather: target ${result.comparison.context.temperatureC[0] === null ? "Not recorded" : temperature(result.comparison.context.temperatureC[0], units)} / ${result.comparison.context.windSpeedKph[0] === null ? "Not recorded" : windSpeed(result.comparison.context.windSpeedKph[0], units)} · reference ${result.comparison.context.temperatureC[1] === null ? "Not recorded" : temperature(result.comparison.context.temperatureC[1], units)} / ${result.comparison.context.windSpeedKph[1] === null ? "Not recorded" : windSpeed(result.comparison.context.windSpeedKph[1], units)}`,
+    `Similarity gates: ${Object.entries(result.comparison.similarityGates).map(([key, value]) => `${key} ${value ? "yes" : "no"}`).join(" · ")}`,
+    `Comparison limits: ${result.comparison.comparisonQuality.join(", ") || "no additional limitations reported"}`,
+  ];
+  return renderLines(lines, columns);
+}
+
 function summaryBody(result: unknown, columns: number, units: "metric" | "imperial") {
   const summary = result as RangeSummary;
   const ground = summary.activitiesWithDistance === 0 ? "–" : distance(summary.distanceMeters, units);
@@ -407,6 +476,10 @@ export function resultBody(command: Command, result: unknown, columns: number, o
   }
   if (command.name === "training list") return trainingBody(result, columns, options);
   if (command.name === "training summary") return summaryBody(result, columns, options.units ?? "metric");
+  if (command.name === "training trends") return trendsBody(result as TrainingTrends, columns, options.units ?? "metric");
+  if (command.name === "training analyze") return analyzeBody(result as WorkoutAnalysisResult, columns, options.units ?? "metric");
+  if (command.name === "training similar") return similarBody(result as SimilarWorkoutsResult | null, columns, options.units ?? "metric");
+  if (command.name === "training compare") return compareBody(result as WorkoutComparisonResult | null, columns, options.units ?? "metric");
   if (command.name === "training detail") return detailBody(result, columns, options.units ?? "metric");
   if (command.name === "sync status") return syncStatusBody(result as SyncStatus, columns);
   if (command.name === "system doctor") {

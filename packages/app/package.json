@@ -24,7 +24,8 @@
     "@footon/fuel": "workspace:*",
     "@footon/garmin": "workspace:*",
     "@footon/storage": "workspace:*",
-    "@footon/sync": "workspace:*"
+    "@footon/sync": "workspace:*",
+    "@footon/vitals": "workspace:*"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

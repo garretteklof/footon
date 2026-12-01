@@ -128,6 +128,12 @@ with tempfile.TemporaryDirectory(prefix="footon-pty-onboard-") as home:
     preference.write_text("\x1b[31mremoved\x1b[0m\n")
     stale_menu = interactive(home, [("◆  Main menu", b"\x03")], no_color=True)
     assert not sgr.search(stale_menu), repr([stale_menu[max(0, m.start()-14):m.end()+22] for m in sgr.finditer(stale_menu)])
+    training_menu = interactive(home, [
+        ("◆  Main menu", b"training\r"),
+        ("◆  Choose a command · training:", b"\x03"),
+        ("◆  Main menu", b"quit\r"),
+    ])
+    assert "trends" in training_menu and "analyze" in training_menu and "compare" in training_menu
 print("PTY onboarding and cancellation passed")
 
 with tempfile.TemporaryDirectory(prefix="footon-pty-personal-") as home:

@@ -25,6 +25,10 @@ Provision the athlete with `footon athlete add`, then use `footon athlete identi
 | `get_weekly_training_summary` | Summarize completed runs for the local Monday–Sunday week containing `weekOf` (defaults to today) and show Garmin activity query coverage. |
 | `get_activity_detail` | Return one activity with Garmin laps, heart-rate and power zone times, and weather; latest activity when `activityId` is omitted, laps capped at 200, `detail` null until enrichment runs. |
 | `get_training_metrics` | Latest imported Garmin VO2 max and training-readiness scores with observation dates. |
+| `get_training_trends` | Read running volume, rolling windows, separate intensity schemes, available physiology baselines, and Garmin activity-query coverage for up to 366 requested dates. |
+| `analyze_workout` | Analyze a stored run; pattern inference is limited evidence, unknown detail stays unknown, and returned segments are capped at 20 with truncation metadata. |
+| `find_similar_workouts` | Rank prior same-source runs by distance, terrain, and inferred split shape; at most 10 matches, with pace shown as an outcome rather than a ranking input. |
+| `compare_workouts` | Return signed descriptive differences and comparability context for two owned runs; later references remain descriptive and lap sequences are omitted. |
 | `record_observation` | Record a manual Vitals observation for the trusted sender. |
 | `get_observations` | Return Vitals observations for a local-date range. |
 | `get_vitals_summary` | Return Vitals means, changes, sample counts, and data sufficiency. |
@@ -32,5 +36,16 @@ Provision the athlete with `footon athlete add`, then use `footon athlete identi
 The new training reads are local-only. Weekly totals count recorded runs, including manual ones; distance and moving time are partial totals with counts, and are `null` when entirely unknown. Garmin freshness shows the latest overlapping window's status, the last actual request timestamp in the week, and dates not covered by a successful query. Missing coverage (including future dates) is not evidence of rest, and queried dates are not proof that every activity reached Garmin. Activity detail exists only for activities the CLI has enriched; request time is not part of these tools. The summary does not match workouts to a plan, and nothing here scores readiness beyond the Garmin values that were imported.
 
 The Vitals tools resolve the user from the trusted sender. They do not accept user IDs, source names, or source keys. Provider imports use the Vitals package directly, outside MCP.
+
+Example tool arguments:
+
+```json
+{"name":"get_training_trends","arguments":{"startDate":"2026-11-01","endDate":"2026-11-30","bucket":"week"}}
+{"name":"analyze_workout","arguments":{"activityId":"<activity-uuid>"}}
+{"name":"find_similar_workouts","arguments":{"activityId":"<activity-uuid>","limit":5}}
+{"name":"compare_workouts","arguments":{"activityId":"<target-uuid>","againstId":"<reference-uuid>"}}
+```
+
+Training intelligence tools are read-only local calculations and do not contact Garmin, retrieve a plan, or write cached results. Trends defaults to the 28 dates ending yesterday; date/query coverage is not proof of complete training, and empty activity history is not a rest-day signal. Missing/corrupt split details and sparse observations remain unavailable; workout labels are constrained inferences, not intent or coaching. Similarity excludes the target day and returns no more than 10 matches. Comparisons are descriptive, not causal. MCP caps intensity schemes at five per axis and inferred analysis segments at 20 while retaining full scheme/segment counts and truncation flags.
 
 Tests use isolated SQLite databases and synthetic provider data. Only the Fuel package has an opt-in live USDA test; the MCP tests do not use real credentials.

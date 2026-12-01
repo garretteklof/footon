@@ -186,6 +186,16 @@ test("comparison distance and moving-time gates are measured against the target"
   expect(comparison.similarityGates.movingTime).toBe(true);
 });
 
+test("comparison reports side-by-side climbing density without correcting pace", () => {
+  const target = historicalRun("target", "2025-03-01", 1000, 300, "garmin", 10);
+  const reference = historicalRun("reference", "2025-02-28", 2000, 600, "garmin", 50);
+  const comparison = compareRunningWorkouts(target, reference);
+  expect(comparison.context.climbingDensityMetersPerKm).toEqual([10, 25]);
+  expect(comparison.context.terrain).toBe("different");
+  expect(comparison.context.flags).toContain("terrain_difference");
+  expect(comparison.differences.paceSecondsPerKm).toBe(0);
+});
+
 test("comparison evaluates each zone axis independently and requires exact boundary signatures", () => {
   const target = historicalRun("target", "2025-03-01");
   const reference = historicalRun("reference", "2025-02-28");

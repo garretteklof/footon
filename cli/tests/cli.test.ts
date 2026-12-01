@@ -575,3 +575,66 @@ test("system init does not migrate an existing database and system doctor remain
   expect(human.stdout).toContain("Database: ready");
   expect(human.stdout).toContain("No provider was contacted");
 });
+
+test("training intelligence CLI operations use stored data and keep athlete scope", () => {
+  const { home, call } = fixture();
+  success(call("system", "init", "--json"));
+  for (const [id, name] of [["alex", "Alex"], ["sam", "Sam"]]) {
+    success(call("athlete", "add", "--id", id, "--name", name, "--timezone", "UTC", "--json"));
+  }
+  const earlier = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+  const later = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  for (const [athlete, at, duration, distance] of [
+    ["alex", `${earlier}T07:00:00Z`, "1800", "5000"],
+    ["alex", `${later}T07:00:00Z`, "1900", "5000"],
+    ["sam", `${earlier}T07:00:00Z`, "900", "2500"],
+  ]) success(call("training", "add", "--athlete", athlete, "--type", "run", "--at", at, "--duration", duration, "--moving", duration, "--distance", distance, "--json"));
+  const db = new Database(join(home, "foot.sqlite"));
+  let alexIds: string[];
+  let beforeRows: { count: number };
+  try {
+    alexIds = (db.query("SELECT id FROM completed_activities WHERE user_id='alex' ORDER BY local_date, id").all() as { id: string }[]).map(row => row.id);
+    beforeRows = db.query("SELECT count(*) AS count FROM completed_activities").get() as { count: number };
+  }
+  finally { db.close(); }
+
+  const trends = success(call("training", "trends", "--from", earlier, "--to", later, "--bucket", "month", "--athlete", "alex", "--json")) as { schemaVersion: number; range: { startDate: string; endDate: string; bucket: string }; buckets: { runs: number; distanceMeters: number | null; movingSeconds: number | null }[] };
+  expect(trends).toMatchObject({ schemaVersion: 1, range: { startDate: earlier, endDate: later, bucket: "month" } });
+  expect(trends.buckets.reduce((total, bucket) => total + bucket.runs, 0)).toBe(2);
+  expect(trends.buckets.reduce((total, bucket) => total + (bucket.distanceMeters ?? 0), 0)).toBe(10000);
+  const movingSeconds = trends.buckets.reduce((total, bucket) => total + (bucket.movingSeconds ?? 0), 0);
+  expect(1000 * movingSeconds / 10000).toBe(370);
+  const today = new Date().toISOString().slice(0, 10);
+  expect(call("training", "trends", "--from", today, "--to", today, "--athlete", "alex").stdout).toContain("incomplete");
+
+  const analysis = success(call("training", "analyze", "--id", alexIds[1], "--athlete", "alex", "--json")) as { status: string; activity: { id: string }; structure: { label: string; reason: string } };
+  expect(analysis).toMatchObject({ status: "available", activity: { id: alexIds[1] }, structure: { label: "unknown", reason: "missing_laps" } });
+  expect(analysis).not.toHaveProperty("userId");
+  expect(call("training", "analyze", "--id", "invalid-id", "--athlete", "alex", "--json")).toMatchObject({ code: 1, stderr: expect.stringContaining("--id must be a UUID") });
+  expect(success(call("training", "analyze", "--athlete", "alex", "--json"))).toMatchObject({ activity: { id: alexIds[1] } });
+  const missingId = crypto.randomUUID();
+  expect(success(call("training", "analyze", "--id", missingId, "--athlete", "alex", "--json"))).toBeNull();
+  expect(success(call("training", "similar", "--id", missingId, "--athlete", "alex", "--json"))).toBeNull();
+  expect(success(call("training", "compare", "--id", missingId, "--against", alexIds[0], "--athlete", "alex", "--json"))).toBeNull();
+  const similar = success(call("training", "similar", "--id", alexIds[1], "--athlete", "alex", "--json")) as { status: string; candidateCount: number; matches: { activity: { id: string } }[] };
+  expect(similar).toMatchObject({ status: "available", candidateCount: 1, matches: [{ activity: { id: alexIds[0] } }] });
+  const comparison = success(call("training", "compare", "--id", alexIds[1], "--against", alexIds[0], "--athlete", "alex", "--json")) as { target: { id: string }; reference: { id: string }; comparison: { differences: { distanceMeters: number | null } } };
+  expect(comparison).toMatchObject({ target: { id: alexIds[1] }, reference: { id: alexIds[0] }, comparison: { differences: { distanceMeters: 0 } } });
+  expect(success(call("training", "analyze", "--id", alexIds[1], "--athlete", "sam", "--json"))).toBeNull();
+  expect(success(call("training", "similar", "--id", alexIds[1], "--athlete", "sam", "--json"))).toBeNull();
+  expect(success(call("training", "compare", "--id", alexIds[1], "--against", alexIds[0], "--athlete", "sam", "--json"))).toBeNull();
+  expect(call("training", "trends", "--from", "2026-11-01", "--athlete", "alex", "--json").stderr).toContain("Provide both --from and --to");
+  expect(call("training", "similar", "--id", "not-a-uuid", "--athlete", "alex", "--json").stderr).toContain("UUID");
+  expect(call("training", "trends", "--help").stdout).toContain("--bucket");
+  expect(call("training", "analyze", "--help").stdout).toContain("--id");
+  for (const command of ["trends", "analyze", "similar", "compare"]) {
+    expect(call("training", command, "--help").stdout).toContain("Scope: athlete");
+  }
+  expect(call("training", "analyze", "--id", alexIds[1], "--athlete", "alex").stdout).toContain("Structure:");
+  expect(call("training", "compare", "--id", alexIds[1], "--against", alexIds[0], "--athlete", "alex").stdout).toContain("Differences (target − reference)");
+  expect(call("training", "trends", "--from", earlier, "--to", later, "--bucket", "week", "--athlete", "alex").stdout).toContain("Runs");
+  const verify = new Database(join(home, "foot.sqlite"));
+  try { expect(verify.query("SELECT count(*) AS count FROM completed_activities").get()).toEqual(beforeRows); }
+  finally { verify.close(); }
+  expect(existsSync(join(home, "settings.json"))).toBe(false);
+});

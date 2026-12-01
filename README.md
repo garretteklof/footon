@@ -24,6 +24,10 @@ footon athlete goal add --description 'Finish a 10K' --json
 footon athlete show --json
 footon training add --type run --at 2026-10-05T07:15:00-05:00 --duration 1800 --distance 5000 --json
 footon training week --week-of 2026-10-05 --json
+footon training trends --from 2026-01-01 --to 2026-11-30 --bucket month --json
+footon training analyze --id <activity-uuid> --json
+footon training similar --id <activity-uuid> --json
+footon training compare --id <target-uuid> --against <reference-uuid> --json
 footon vitals add --metric fatigue --value 3 --unit score_0_10 --json
 footon system doctor --json
 ```
@@ -33,7 +37,7 @@ Run `footon --help` for the command list or `footon <group or command> --help` f
 | Commands | Purpose |
 | --- | --- |
 | `athlete` | Create and select athletes; manage profiles, goals, personal records, races, and trusted sender mappings. |
-| `training` | Record and list completed activities; show one activity's laps, zones, and weather; summarize a week or any date range, with metric or imperial tables. |
+| `training` | Record and list completed activities; show one activity's laps, zones, and weather; summarize ranges; inspect running trends, workout structure, similar runs, and signed comparisons. |
 | `food` | Search and log USDA foods; correct and summarize local records. Search, new records, and changing a food selection require USDA credentials; existing records and quantity/time corrections do not. |
 | `vitals` | Record, correct, list, and summarize observations; imported rows cannot be edited as manual records. |
 | `integrations` | Configure and check external accounts; sign in to Garmin, bind an athlete, and inspect capabilities. |

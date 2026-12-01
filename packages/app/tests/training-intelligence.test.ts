@@ -17,13 +17,20 @@ function fixture() {
   const bob = addAthlete(storage.db, { id: "bob", name: "Bob", timezone: "UTC" });
   const now = new Date("2026-10-21T12:00:00.000Z");
   let snapshots = 0, nowCalls = 0;
+  const snapshotResults: unknown[] = [];
   const originalTransaction = storage.db.transaction.bind(storage.db);
   storage.db.transaction = ((...args: Parameters<FootonDb["transaction"]>) => {
     snapshots++;
-    return originalTransaction(...args);
+    const callback = args[0];
+    const wrapped = ((...callbackArgs: Parameters<typeof callback>) => {
+      const result = callback(...callbackArgs);
+      snapshotResults.push(result);
+      return result;
+    }) as typeof callback;
+    return originalTransaction(...[wrapped, ...args.slice(1)] as Parameters<FootonDb["transaction"]>);
   }) as FootonDb["transaction"];
   const db = storage.db;
-  return { storage, alex, bob, db, now, ctx: { db, home: "/disposable", now: () => { nowCalls++; return now; } }, counts: () => ({ snapshots, nowCalls }) };
+  return { storage, alex, bob, db, now, ctx: { db, home: "/disposable", now: () => { nowCalls++; return now; } }, counts: () => ({ snapshots, nowCalls }), snapshotResults };
 }
 function run(db: FootonDb, athlete: string, date: string, options: { distance?: number; source?: string; type?: "run" | "bike" } = {}) {
   return recordCompletedActivity(db, athlete, "UTC", {
@@ -93,6 +100,8 @@ test("similar and compare share scoped workout lookup and return null for missin
   const foreign = run(x.db, "bob", "2026-10-15");
   const similar = findSimilarWorkouts(x.ctx, x.alex, { activityId: target.id });
   expect(similar).toMatchObject({ schemaVersion: 1, status: "available", candidateCount: 1, matches: [{ activity: { id: reference.id } }] });
+  expect(x.snapshotResults.at(-1)).toHaveProperty("history");
+  expect(x.snapshotResults.at(-1)).not.toHaveProperty("ranked");
   expect(compareWorkouts(x.ctx, x.alex, { activityId: target.id, againstId: reference.id })).toMatchObject({ schemaVersion: 1, target: { id: target.id }, reference: { id: reference.id } });
   expect(compareWorkouts(x.ctx, x.alex, { activityId: target.id, againstId: foreign.id })).toBeNull();
   expect(compareWorkouts(x.ctx, x.alex, { activityId: target.id, againstId: "missing-id" })).toBeNull();

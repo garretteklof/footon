@@ -17,7 +17,7 @@ export type WorkoutComparison = {
   differences: { distanceMeters: number | null; movingSeconds: number | null; paceSecondsPerKm: number | null; averageHeartRateBpm: number | null };
   similarityGates: { priorDay: boolean; sameSource: boolean; validPace: boolean; distance: boolean; movingTime: boolean };
   comparisonQuality: string[];
-  context: { terrain: "matched" | "different" | "unknown"; temperatureC: [number | null, number | null]; windSpeedKph: [number | null, number | null]; flags: string[] };
+  context: { terrain: "matched" | "different" | "unknown"; climbingDensityMetersPerKm: [number | null, number | null]; temperatureC: [number | null, number | null]; windSpeedKph: [number | null, number | null]; flags: string[] };
   zoneShareDifferences: { heartRate: number[] | null; power: number[] | null } | null;
 };
 
@@ -161,7 +161,7 @@ export function compareRunningWorkouts(target: RunningInput, reference: RunningI
     },
     similarityGates: gates,
     comparisonQuality: quality,
-    context: { terrain, temperatureC: [targetTemperature, referenceTemperature], windSpeedKph: [targetWind, referenceWind], flags },
+    context: { terrain, climbingDensityMetersPerKm: [targetGain, referenceGain], temperatureC: [targetTemperature, referenceTemperature], windSpeedKph: [targetWind, referenceWind], flags },
     zoneShareDifferences: hrZones || powerZones ? { heartRate: hrZones, power: powerZones } : null,
   };
 }
