@@ -1,3 +1,4 @@
+import { GarminLoginError } from "@footon/garmin";
 import { parseArgs } from "node:util";
 import * as ui from "@clack/prompts";
 import { databaseHealth, listAthletes, openStorageReadOnly } from "@footon/storage";
@@ -228,7 +229,9 @@ export async function main(argv: string[]) {
   } catch (error) {
     if (error instanceof Cancelled) { if (!json) ui.cancel("Cancelled"); return; }
     const message = error instanceof Error ? error.message : "Request failed";
-    if (json) console.log(render({ success: false, error: message }));
+    if (json) console.log(render({ success: false, error: message, ...(error instanceof GarminLoginError ? {
+      authentication: { stage: error.stage, httpStatus: error.httpStatus, providerStatus: error.providerStatus },
+    } : {}) }));
     console.error(`footon: ${plainText(message)}`);
     process.exitCode = 1;
   }

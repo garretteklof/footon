@@ -299,3 +299,59 @@ describe("DI sign-in", () => {
     expect(mfaRequest?.init?.body).toContain("000000");
   });
 });
+
+
+test.each([
+  { path: "/sign-in", status: 403, body: "private-body", stage: "sso-bootstrap", providerStatus: undefined },
+  { path: "/login", status: 400, body: { responseStatus: { type: "INVALID_CREDENTIALS", message: "private-body" } }, stage: "sso-login", providerStatus: "INVALID_CREDENTIALS" },
+  { path: "/login", status: 200, body: { responseStatus: { type: "RECONSENT_REQUIRED", message: "private-body" } }, stage: "sso-login", providerStatus: "RECONSENT_REQUIRED" },
+  { path: "/login", status: 200, body: { responseStatus: { type: "PRIVATE_TOKEN", message: "private-body" } }, stage: "sso-login", providerStatus: "UNKNOWN" },
+  { path: "/verifyCode", status: 429, body: "private-body", stage: "mfa-verification", providerStatus: undefined },
+  { path: "/oauth/token", status: 401, body: { error: "invalid_client", error_description: "private-body" }, stage: "token-exchange", providerStatus: "invalid_client" },
+  { path: "/oauth/token", status: 200, body: null, stage: "token-exchange", providerStatus: undefined },
+])("sanitizes $stage HTTP $status failures without retrying", async ({ path, status, body, stage, providerStatus }) => {
+  const store = new MemoryTokenStore();
+  let rejected = 0;
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const endpoint = new URL(String(input)).pathname;
+    if (endpoint.endsWith(path)) {
+      rejected++;
+      return typeof body === "string" ? new Response(body, { status }) : Response.json(body, { status });
+    }
+    if (endpoint.endsWith("/sign-in")) return new Response("sign-in");
+    if (path === "/verifyCode" && endpoint.endsWith("/login")) return json({ responseStatus: { type: "MFA_REQUIRED" } });
+    if (endpoint.endsWith("/login")) return json({ responseStatus: { type: "SUCCESSFUL" }, serviceTicketId: "fixture-ticket" });
+    throw new Error("Unexpected fixture request");
+  }) as typeof fetch;
+  const garmin = new Garmin({ fetchImpl, tokenStore: store });
+  const error: unknown = await (async () => {
+    if ((await garmin.login("fixture@example.test", "fixture-password")).status === "mfa_required") await garmin.resumeLogin("123456");
+  })().catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(GarminAuthError);
+  expect(error).toMatchObject({ stage, httpStatus: status, providerStatus });
+  const failure = error as Error;
+  expect(failure.message).toContain(`HTTP ${status}`);
+  expect(failure.message).not.toMatch(/private-body|PRIVATE_TOKEN|fixture-(password|ticket)|123456/);
+  expect(failure.cause).toBeUndefined();
+  expect(rejected).toBe(1);
+  expect(await store.load()).toBeNull();
+});
+
+test("an empty MFA method falls back to email and completes the exchange", async () => {
+  const store = new MemoryTokenStore();
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/sign-in")) return new Response("sign-in");
+    if (path.endsWith("/login")) return json({ responseStatus: { type: "MFA_REQUIRED" }, customerMfaInfo: { mfaLastMethodUsed: "" } });
+    if (path.endsWith("/verifyCode")) {
+      const body = JSON.parse(String(init?.body)) as { mfaMethod: string };
+      return body.mfaMethod === "email" ? json({ responseStatus: { type: "SUCCESSFUL" }, serviceTicketId: "fixture-ticket" }) : json({ responseStatus: { type: "INVALID_MFA_METHOD" } });
+    }
+    if (path.endsWith("/oauth/token")) return json({ access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600 });
+    throw new Error("Unexpected fixture request");
+  }) as typeof fetch;
+  const garmin = new Garmin({ fetchImpl, tokenStore: store });
+  expect((await garmin.login("fixture@example.test", "fixture-password")).status).toBe("mfa_required");
+  await garmin.resumeLogin("123456");
+  expect(await store.load()).toMatchObject({ access_token: "fixture-access" });
+});

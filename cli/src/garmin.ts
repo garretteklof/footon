@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { stdin, stderr } from "node:process";
 import type { Readable, Writable } from "node:stream";
-import { Garmin, FileTokenStore, MemoryTokenStore } from "@footon/garmin";
+import { Garmin, FileTokenStore, GarminLoginError, MemoryTokenStore } from "@footon/garmin";
 
 type MfaInput = Readable & { isTTY?: boolean };
 
@@ -136,13 +136,17 @@ export async function authenticateGarmin(
   const { email, password } = await credentials();
   const candidate = new MemoryTokenStore();
   const garmin = new Garmin({ tokenStore: candidate });
-  const response = await garmin.login(email, password).catch(() => {
-    throw new Error("Garmin authentication failed; check credentials and try again");
+  const response = await garmin.login(email, password).catch((error: unknown) => {
+    if (error instanceof GarminLoginError) throw error;
+    throw new Error("Garmin sign-in could not be completed; no session was saved");
   });
   if (response.status === "mfa_required") {
     const code = await (options.askMfa ?? readMfaCode)();
     try { await garmin.resumeLogin(code); }
-    catch { throw new Error("Garmin verification failed"); }
+    catch (error) {
+      if (error instanceof GarminLoginError) throw error;
+      throw new Error("Garmin verification could not be completed; no session was saved");
+    }
   } else if (response.status !== "success") throw new Error("Garmin authentication failed");
   await options.verify?.(garmin);
   const tokens = await candidate.load();

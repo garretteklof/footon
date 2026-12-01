@@ -1,5 +1,5 @@
-import { GarminAuthError } from "@/errors";
-import { Fetcher } from "../http/fetcher";
+import { GarminAuthError, GarminLoginError, type GarminLoginStage } from "@/errors";
+import { Fetcher, type RequestOptions } from "../http/fetcher";
 
 export const DI_TOKEN_URL = "https://diauth.garmin.com/di-oauth2-service/oauth/token";
 export const DI_CLIENT_ID = "GARMIN_CONNECT_MOBILE_ANDROID_DI_2025Q2";
@@ -30,11 +30,12 @@ export type LoginResult =
   | { status: "mfa_required"; challenge: MfaChallenge };
 
 interface SsoResponse {
-  responseStatus?: { type?: string; message?: string };
+  responseStatus?: { type?: unknown };
   serviceTicketId?: string;
-  customerMfaInfo?: { mfaLastMethodUsed?: string };
+  customerMfaInfo?: { mfaLastMethodUsed?: unknown };
 }
 interface TokenResponse {
+  error?: unknown;
   access_token?: unknown;
   refresh_token?: unknown;
   token_type?: unknown;
@@ -47,13 +48,23 @@ async function parseJson<T>(response: Response, label: string): Promise<T> {
   try { return await response.json() as T; }
   catch (cause) { throw new GarminAuthError(`${label} returned an unexpected non-JSON response`, { cause }); }
 }
-function requireTicket(body: SsoResponse, stage: string): string {
-  const type = body.responseStatus?.type ?? "UNKNOWN";
-  if (type !== "SUCCESSFUL") {
-    const message = body.responseStatus?.message;
-    throw new GarminAuthError(`${stage} failed: ${type}${message ? ` (${message})` : ""}`);
+async function authRequest(context: DiContext, stage: GarminLoginStage, url: string, options: RequestOptions) {
+  try { return await context.fetcher.request(url, { ...options, returnErrorResponse: true }); }
+  catch { throw new GarminLoginError(stage, undefined, undefined, "unreachable"); }
+}
+
+async function authBody<T extends object>(response: Response, stage: GarminLoginStage): Promise<T> {
+  const body: unknown = await response.json().catch(() => undefined);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new GarminLoginError(stage, response.status, undefined, response.ok ? "malformed" : undefined);
   }
-  if (!body.serviceTicketId) throw new GarminAuthError(`${stage} succeeded without a service ticket`);
+  return body as T;
+}
+
+function requireTicket(body: SsoResponse, stage: GarminLoginStage, status: number): string {
+  const type = body.responseStatus?.type;
+  if (type !== "SUCCESSFUL") throw new GarminLoginError(stage, status, type);
+  if (typeof body.serviceTicketId !== "string" || !body.serviceTicketId.trim()) throw new GarminLoginError(stage, status, type, "missing-ticket");
   return body.serviceTicketId;
 }
 function jwtExpiry(token: string): number | undefined {
@@ -92,7 +103,7 @@ async function exchangeTicket(ticket: string, context: DiContext): Promise<DiTok
     grant_type: DI_SERVICE_TICKET_GRANT,
     service_url: SSO_SERVICE_URL,
   });
-  const response = await context.fetcher.request(diTokenUrl(context.domain), {
+  const response = await authRequest(context, "token-exchange", diTokenUrl(context.domain), {
     method: "POST",
     headers: {
       Authorization: `Basic ${btoa(`${DI_CLIENT_ID}:`)}`,
@@ -102,40 +113,51 @@ async function exchangeTicket(ticket: string, context: DiContext): Promise<DiTok
     },
     body: form.toString(),
   });
-  return parseTokens(await parseJson<TokenResponse>(response, "DI token exchange"), DI_CLIENT_ID);
+  const body = await authBody<TokenResponse>(response, "token-exchange");
+  if (!response.ok || body.error !== undefined) throw new GarminLoginError("token-exchange", response.status, body.error);
+  try { return parseTokens(body, DI_CLIENT_ID); }
+  catch { throw new GarminLoginError("token-exchange", response.status, undefined, "invalid-tokens"); }
 }
 
 export async function login(email: string, password: string, context: DiContext): Promise<LoginResult> {
   const params = { clientId: SSO_CLIENT_ID, locale: "en-US", service: SSO_SERVICE_URL };
-  await context.fetcher.request(ssoUrl(context.domain, "/mobile/sso/en/sign-in"), {
+  const bootstrap = await authRequest(context, "sso-bootstrap", ssoUrl(context.domain, "/mobile/sso/en/sign-in"), {
     params: { clientId: SSO_CLIENT_ID },
     headers: { ...SSO_HEADERS, Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
   });
-  const response = await context.fetcher.request(ssoUrl(context.domain, "/mobile/api/login"), {
+  if (!bootstrap.ok) {
+    const body = await authBody<SsoResponse>(bootstrap, "sso-bootstrap");
+    throw new GarminLoginError("sso-bootstrap", bootstrap.status, body.responseStatus?.type);
+  }
+  const response = await authRequest(context, "sso-login", ssoUrl(context.domain, "/mobile/api/login"), {
     method: "POST",
     params,
     headers: SSO_HEADERS,
     json: { username: email, password, rememberMe: false, captchaToken: "" },
   });
-  const body = await parseJson<SsoResponse>(response, "Garmin SSO login");
+  const body = await authBody<SsoResponse>(response, "sso-login");
+  if (!response.ok) throw new GarminLoginError("sso-login", response.status, body.responseStatus?.type);
   if (body.responseStatus?.type === "MFA_REQUIRED") {
+    const method = body.customerMfaInfo?.mfaLastMethodUsed;
     return {
       status: "mfa_required",
-      challenge: { domain: context.domain, method: body.customerMfaInfo?.mfaLastMethodUsed ?? "email", loginParams: params },
+      challenge: { domain: context.domain, method: (typeof method === "string" && method.trim()) || "email", loginParams: params },
     };
   }
-  return { status: "success", tokens: await exchangeTicket(requireTicket(body, "Garmin SSO login"), context) };
+  return { status: "success", tokens: await exchangeTicket(requireTicket(body, "sso-login", response.status), context) };
 }
 
 export async function resumeLogin(challenge: MfaChallenge, code: string, context: DiContext): Promise<DiTokens> {
   if (challenge.domain !== context.domain) throw new GarminAuthError("MFA challenge domain does not match this client");
-  const response = await context.fetcher.request(ssoUrl(context.domain, "/mobile/api/mfa/verifyCode"), {
+  const response = await authRequest(context, "mfa-verification", ssoUrl(context.domain, "/mobile/api/mfa/verifyCode"), {
     method: "POST",
     params: challenge.loginParams,
     headers: SSO_HEADERS,
     json: { mfaMethod: challenge.method, mfaVerificationCode: code, rememberMyBrowser: false, reconsentList: [], mfaSetup: false },
   });
-  const ticket = requireTicket(await parseJson<SsoResponse>(response, "Garmin MFA verification"), "Garmin MFA verification");
+  const body = await authBody<SsoResponse>(response, "mfa-verification");
+  if (!response.ok) throw new GarminLoginError("mfa-verification", response.status, body.responseStatus?.type);
+  const ticket = requireTicket(body, "mfa-verification", response.status);
   return exchangeTicket(ticket, context);
 }
 

@@ -60,6 +60,8 @@ export interface RequestOptions {
    * already retry by default and ignore this flag.
    */
   retry?: boolean;
+  /** Let a protocol-specific caller parse its own non-2xx response safely. */
+  returnErrorResponse?: boolean;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -143,7 +145,7 @@ export class Fetcher {
       if (setCookie.length > 0) this.jar.setFromResponse(finalUrl, setCookie);
       this.lastUrl = res.url || finalUrl;
 
-      if (res.ok) return res;
+      if (res.ok || options.returnErrorResponse) return res;
 
       if (RETRY_STATUSES.has(res.status) && canRetry && attempt < this.#retries) {
         continue;

@@ -336,3 +336,38 @@ test("an alternate database does not inherit the active athlete for the same FOO
   delete env.FOOTON_DB_PATH;
   expect(success(call("athlete", "show", "--json"))).toMatchObject({ id: "alex" });
 });
+
+
+test("Garmin auth reports a sanitized exchange failure and preserves the athlete's saved session", () => {
+  const { home, call } = fixture({ GARMIN_EMAIL: "fixture@example.test", GARMIN_PASSWORD: "fixture-password" });
+  success(call("init", "--json"));
+  for (const id of ["emily", "other"]) success(call("athlete", "add", "--id", id, "--name", id, "--timezone", "UTC", "--json"));
+  const tokens = { access_token: "original-access", refresh_token: "original-refresh", client_id: "fixture", expires_at: 2147483647 };
+  for (const id of ["emily", "other"]) {
+    const directory = join(home, "garmin", id);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    writeFileSync(join(directory, "garmin_tokens.json"), JSON.stringify(tokens), { mode: 0o600 });
+  }
+  const preload = join(home, "mock-auth.ts");
+  writeFileSync(preload, `globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/sign-in")) return new Response("sign-in", { headers: { "set-cookie": "SSO=private-cookie; Path=/" } });
+    if (path.endsWith("/login")) return Response.json({ responseStatus: { type: "SUCCESSFUL" }, serviceTicketId: "private-ticket" });
+    if (path.endsWith("/oauth/token")) return Response.json({ error: "invalid_grant", error_description: "private-body" }, { status: 401 });
+    throw new Error("Unexpected fixture request");
+  };`);
+  const args = [process.execPath, "--no-env-file", "--preload", preload, entry, "garmin", "auth", "--athlete", "emily", "--replace"];
+  for (const json of [false, true]) {
+    const result = Bun.spawnSync(json ? [...args, "--json"] : args, {
+      env: { ...process.env, FOOTON_HOME: home, FOOTON_DB_PATH: undefined, GARMIN_EMAIL: "fixture@example.test", GARMIN_PASSWORD: "fixture-password" },
+      stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    });
+    expect(result.exitCode).toBe(1);
+    const stderr = result.stderr.toString();
+    expect(stderr).toMatch(/token exchange.*HTTP 401.*invalid_grant/i);
+    expect(stderr + result.stdout.toString()).not.toMatch(/private-|fixture-password|fixture@example|original-(access|refresh)/);
+    if (json) expect(JSON.parse(result.stdout.toString()) as unknown).toMatchObject({ success: false, authentication: { stage: "token-exchange", httpStatus: 401, providerStatus: "invalid_grant" } });
+    else expect(result.stdout.toString()).toBe("");
+  }
+  for (const id of ["emily", "other"]) expect(readFileSync(join(home, "garmin", id, "garmin_tokens.json"), "utf8")).toBe(JSON.stringify(tokens));
+});
