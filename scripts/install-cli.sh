@@ -48,7 +48,7 @@ fi
 # Verify the packed install, not the checkout: help, and migrations from a
 # throwaway home so the bundled Drizzle folder is exercised.
 (cd "$tmp" && "$global_bin/footon" --help >/dev/null)
-(cd "$tmp" && (unset FOOTON_DB_PATH; FOOTON_HOME="$tmp/home" "$global_bin/footon" init --json >/dev/null))
+(cd "$tmp" && (unset FOOTON_DB_PATH; FOOTON_HOME="$tmp/home" "$global_bin/footon" system init --json >/dev/null))
 
 case ":$PATH:" in
   *":$global_bin:"*) ;;

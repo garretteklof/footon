@@ -31,7 +31,7 @@ function connect(path: string, create: boolean, readOnly = false): StorageConnec
   const memory = path === ":memory:";
   if (!memory) {
     if (!create && !existsSync(path)) {
-      throw new Error(`Footon database not found at ${path}; run footon init`);
+      throw new Error(`Footon database not found at ${path}; run footon system init`);
     }
     if (create) prepareDirectory(path);
   }

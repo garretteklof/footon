@@ -23,6 +23,6 @@ export function createFoodClient(ctx: Pick<AppContext, "home">, options: { requi
 export function createFoodClient(ctx: Pick<AppContext, "home">, { required }: { required: boolean }) {
   const key = loadSettings(ctx.home).fdcApiKey;
   if (key) return new FoodDataCentralClient(key);
-  if (required) throw new Error("USDA FoodData Central is not configured; run footon provider fdc set");
+  if (required) throw new Error("USDA FoodData Central is not configured; run footon integrations fdc set");
   return undefined;
 }

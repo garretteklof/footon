@@ -13,7 +13,7 @@
   },
   "files": ["dist", "package.json"],
   "scripts": {
-    "build": "rm -rf dist && bun build src/index.ts --outdir dist --target bun --format esm && tsc -p tsconfig.build.json && printf '{\"type\":\"commonjs\"}\\n' > dist/types/package.json",
+    "build": "rm -rf dist && bun build src/index.ts --outdir dist --target bun --format esm --packages external && tsc -p tsconfig.build.json && printf '{\"type\":\"commonjs\"}\\n' > dist/types/package.json",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests",

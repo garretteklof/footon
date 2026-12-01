@@ -18,35 +18,35 @@ footon
 The guided flow initializes SQLite, creates the first athlete, and offers optional profile and provider setup. Nothing requires a messaging identity, provider credentials, or hand-edited JSON. For shell scripts, use the same commands directly:
 
 ```sh
-footon init --json
+footon system init --json
 footon athlete add --id alex --name Alex --timezone America/Chicago --json
 footon athlete goal add --description 'Finish a 10K' --json
 footon athlete show --json
 footon training add --type run --at 2026-10-05T07:15:00-05:00 --duration 1800 --distance 5000 --json
 footon training week --week-of 2026-10-05 --json
 footon vitals add --metric fatigue --value 3 --unit score_0_10 --json
-footon doctor --json
+footon system doctor --json
 ```
 
 Run `footon --help` for the command list or `footon <group or command> --help` for command details. Athlete-scoped commands auto-select the sole athlete. With multiple athletes, use `--athlete ID` in scripts or choose in the interactive menu. Dates are athlete-local; use offsets on timestamps and metres, seconds, or the displayed canonical units for measurements. Destructive commands require interactive confirmation or `--yes`. Interactive edits distinguish blank (leave unchanged) from `:clear` (erase) where the prompt offers it.
 
 | Commands | Purpose |
 | --- | --- |
-| `init`, `db status`, `db migrate`, `doctor` | Initialize explicitly; inspect migration and integration state. |
-| `athlete` | Create and select athletes; show and edit the profile, background, goals, PRs, and target races. |
-| `identity` | Manage optional trusted BlueBubbles sender mappings. |
+| `athlete` | Create and select athletes; manage profiles, goals, personal records, races, and trusted sender mappings. |
 | `training` | Record and list completed activities; show one activity's laps, zones, and weather; summarize a week or any date range, with metric or imperial tables. |
 | `food` | Search and log USDA foods; correct and summarize local records. Search, new records, and changing a food selection require USDA credentials; existing records and quantity/time corrections do not. |
 | `vitals` | Record, correct, list, and summarize observations; imported rows cannot be edited as manual records. |
-| `sync`, `provider`, `garmin` | Configure and inspect offline sync work, set up optional integrations, import Garmin history, enrich activity detail, and inspect coverage. |
+| `integrations` | Configure and check external accounts; sign in to Garmin, bind an athlete, and inspect capabilities. |
+| `sync` | Import recent data or history; enrich activities, import metrics, schedule jobs, and inspect status and coverage. |
+| `system` | Initialize local storage, diagnose readiness, or apply migrations explicitly. |
 
-`footon garmin sync` imports a bounded recent window and enriches a limited batch of activities. It is safe to run manually, but unattended work uses durable per-athlete schedules and a single serial `footon sync run-due` invocation. `footon sync configure --athlete ID --incremental-minutes 60` opts the athlete into recent imports. History is a finite on-demand backfill and leaves the due queue on completion. `footon sync status` reports schedule state, capabilities, coverage, backlog, and last outcomes without contacting providers. Personal credentials can be probed, but Personal imports remain disabled until identity, endpoint, unit, and provenance compatibility is verified. `scripts/install-systemd-timer.sh` installs one inactive per-home timer; enabling it is a separate explicit command. On upgrades, check for an active legacy `footon-sync.timer`; if present, run `systemctl --user disable --now footon-sync.timer` before enabling the replacement and keep the old unit files for rollback. Existing cadence is not imported; configure schedules explicitly.
+`footon sync import` imports a bounded recent window and enriches a limited batch of activities. It is safe to run manually, but unattended work uses durable per-athlete schedules and a single serial `footon sync run-due` invocation. `footon sync schedule --athlete ID --incremental-minutes 60` opts the athlete into recent imports. History is a finite on-demand backfill and leaves the due queue on completion. `footon sync status` reports schedule state, capabilities, coverage, backlog, and last outcomes without contacting providers. Personal credentials can be probed, but Personal imports remain disabled until identity, endpoint, unit, and provenance compatibility is verified. `scripts/install-systemd-timer.sh` installs one inactive per-home timer; enabling it is a separate explicit command. On upgrades, check for an active legacy `footon-sync.timer`; if present, run `systemctl --user disable --now footon-sync.timer` before enabling the replacement and keep the old unit files for rollback. Existing per-home timers keep using `sync run-due`, and SQLite schedules are unchanged.
 
 ## State and providers
 
 Default state directory: `$XDG_DATA_HOME/footon` if `XDG_DATA_HOME` is absolute, otherwise `~/.local/share/footon`. Set `FOOTON_HOME` for a separate installation. `FOOTON_DB_PATH` overrides only the SQLite path; use a separate **home** as well when credentials or tokens must be isolated. A scheduled runner pins both resolved paths from the same invocation; use a distinct `FOOTON_HOME` for another scheduled installation rather than pointing one credential home at multiple databases. CLI and MCP must run as the same OS user with the same effective state paths to share records. `foot.sqlite` is authoritative for athletes, sender mappings, domain data, and provider binding/coverage. No adapters seed users. `settings.json` is optional, written atomically with owner-only permissions, and stores the shared USDA key and per-athlete Final Surge credentials. Garmin tokens use `garmin/<athlete-id>/garmin_tokens.json` under the state directory. Treat all of these files as private. Use a dedicated state directory you own; do not put it in a shared writable directory.
 
-`footon provider fdc set` and `footon provider final-surge set` prompt for credentials with masked password/key input. For automation, inject `FOOTON_FDC_API_KEY` or `FOOTON_FINAL_SURGE_EMAIL` and `FOOTON_FINAL_SURGE_PASSWORD` into the process environment; do not pass secrets as arguments. See [Garmin import](packages/sync/README.md) for auth, binding, sync, and dry-run. `footon doctor` and `footon sync status` are offline by default. Status separates configured credentials from live authentication, query coverage from actual observations, and the last attempt from the last success. `footon doctor --live fdc|final-surge|garmin` explicitly contacts one provider. Garmin history imports use SSO only; the Personal API stays auth/probe-only until its identity, endpoint, unit, and provenance gates are met.
+`footon integrations fdc set` and `footon integrations final-surge set` prompt for credentials with masked password/key input. For automation, inject `FOOTON_FDC_API_KEY` or `FOOTON_FINAL_SURGE_EMAIL` and `FOOTON_FINAL_SURGE_PASSWORD` into the process environment; do not pass secrets as arguments. See [Garmin import](packages/sync/README.md) for auth, binding, sync, and dry-run. `footon system doctor` and `footon sync status` are offline by default. Status separates configured credentials from live authentication, query coverage from actual observations, and the last attempt from the last success. Use `footon integrations <fdc|final-surge|garmin> check` for an explicit online check. Garmin history imports use SSO only; the Personal API stays auth/probe-only until its identity, endpoint, unit, and provenance gates are met.
 
 ## Architecture
 

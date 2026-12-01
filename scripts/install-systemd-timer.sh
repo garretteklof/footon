@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install one bounded due-work timer for this Footon credential home.
+# Install one timer for the application-wide `footon sync run-due` command.
 # The timer stays inactive until explicitly enabled with the printed command.
 set -euo pipefail
 

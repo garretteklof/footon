@@ -17,7 +17,7 @@ function fakeBins(root: string) {
   return bin;
 }
 
-test("renders an escaped per-install timer for run-due without touching systemd", () => {
+test("renders an escaped per-install timer for sync run without touching systemd", () => {
   const root = mkdtempSync(join(tmpdir(), "footon timer \"%"));
   temporary.push(root);
   const bin = fakeBins(root), home = join(root, "state \"%"), db = join(root, "database \"%.sqlite");

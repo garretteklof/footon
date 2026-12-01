@@ -45,9 +45,6 @@ function parse(argv: string[]) {
     if (positionals.length > 1) throw new Error("Expected at most one athlete ID");
     flags[command.argument.name] = positionals[0];
   }
-  if (command?.athlete === "diagnostic" && flags.live === "fdc" && flags.athlete !== undefined) {
-    throw new Error("--athlete does not apply to the application-wide USDA check");
-  }
   if (flags.help || !command) {
     if (flags.json) throw new Error("--json is for command results; omit it for help");
     return { kind: "help", name, command } as const;
@@ -103,6 +100,10 @@ async function pickIfNeeded(flags: Flags) {
   return resolved;
 }
 
+function contactsProvider(command: Command) {
+  return /^(training plan|food (search|log)|sync (import|backfill|enrich|metrics|run-due)|integrations (garmin (bind|probe|check)|fdc check|final-surge check))$/.test(command.name);
+}
+
 async function interactiveCommand(command: Command) {
   const flags: Flags = {};
   if (command.argument) flags[command.argument.name] = await chooseAthlete();
@@ -111,11 +112,14 @@ async function interactiveCommand(command: Command) {
     if (target) ui.log.info(resultContext(target, Math.max(12, terminalWidth() - 5)));
   }
   for (const field of command.fields) {
+    if ((field.name === "from" || field.name === "to") && flags.all === true) continue;
+    if (field.name === "enrich-limit" && (flags["no-enrich"] || flags["dry-run"])) continue;
+    if (field.name === "no-enrich" && flags["dry-run"]) continue;
     if (field.boolean) {
       const picked = take(await ui.confirm({ message: field.description, initialValue: false }));
       if (!picked && field.name === "yes") throw new Cancelled();
       flags[field.name] = picked;
-    } else if (command.name === "garmin auth" && field.name === "method") {
+    } else if (command.name === "integrations garmin auth" && field.name === "method") {
       flags.method = take(await selectGarminMethod());
     } else if (field.choices) {
       flags[field.name] = take(await ui.autocomplete({ message: field.description, options: [
@@ -134,8 +138,7 @@ async function interactiveCommand(command: Command) {
     }
   }
   if (command.name === "athlete edit" && flags.name === undefined && flags.timezone === undefined && flags.background === undefined && flags.preferences === undefined) return;
-  if (command.athlete === "diagnostic" && (flags.live === "garmin" || flags.live === "final-surge")) await pickIfNeeded(flags);
-  const remote = /^(training plan|food (search|log)|garmin (bind|sync|backfill|enrich|metrics|personal-check))$/.test(command.name) || !!flags.live;
+  const remote = contactsProvider(command);
   const progress = remote ? ui.spinner() : undefined;
   progress?.start("Contacting provider");
   try {
@@ -153,10 +156,11 @@ async function interactiveCommand(command: Command) {
 async function interactive() {
   ui.intro("Footon");
   const state = databaseHealth();
-  if (state.status === "invalid") throw new Error("Database needs attention; run footon db status");
+  if (state.status === "invalid") throw new Error("Database needs attention; run footon system doctor");
   if (!state.ok) {
-    if (!take(await ui.confirm({ message: "Initialize the Footon database?", initialValue: true }))) throw new Cancelled();
-    await dispatch(commands.find(c => c.name === "init")!, {});
+    const setup = state.status === "not_initialized";
+    if (!take(await ui.confirm({ message: setup ? "Initialize the Footon database?" : "Existing database needs migrations. Apply them after backing it up?", initialValue: setup }))) throw new Cancelled();
+    await dispatch(commands.find(c => c.name === (setup ? "system init" : "system migrate"))!, {});
     ui.log.success("Database ready");
   }
   const conn = openStorageReadOnly();
@@ -175,30 +179,26 @@ async function interactive() {
       try { await interactiveCommand(commands.find(c => c.name === "athlete edit")!); }
       catch (error) { if (!(error instanceof Cancelled)) throw error; }
     }
-    if (take(await ui.confirm({ message: "Configure a provider now?", initialValue: false }))) {
-      const choices = commands.filter(c => /^(provider .* set|garmin auth)$/.test(c.name));
+    if (take(await ui.confirm({ message: "Connect a provider now?", initialValue: false }))) {
+      const choices = commands.filter(c => /^integrations (fdc set|final-surge set|garmin auth)$/.test(c.name));
       const cmd = take(await ui.select({ message: "Optional provider", options: choices.map(c => ({ value: c.name, label: c.description })) }));
       try { await interactiveCommand(choices.find(c => c.name === cmd)!); }
       catch (error) { if (!(error instanceof Cancelled)) throw error; }
     }
   }
-  const domains = children().filter(item => item.name !== "init");
+  const domains = children();
   for (;;) {
     let group: string;
     try {
       const selection = readContext();
       const subtitle = selection.active ? `Active athlete: ${athleteLabel(selection.active)}` : selection.staleId ? `Saved athlete ${plainText(selection.staleId)} no longer exists` : "No active athlete saved";
-      group = take(await ui.select({ message: `Main menu · ${subtitle}`, options: [
-        ...domains.map(item => ({ value: item.name, label: item.label === "db" ? "Database" : item.label.charAt(0).toUpperCase() + item.label.slice(1), hint: item.description })),
+      group = take(await ui.autocomplete({ message: `Main menu · ${subtitle}`, options: [
+        ...domains.map(item => ({ value: item.name, label: item.label.charAt(0).toUpperCase() + item.label.slice(1) })),
         { value: "quit", label: "Quit" },
       ] }));
     } catch (error) { if (error instanceof Cancelled) break; throw error; }
     if (group === "quit") break;
-    try { await browse(group); }
-    catch (error) {
-      if (error instanceof Cancelled) ui.log.info("Cancelled");
-      else ui.log.error(error instanceof Error ? plainText(error.message) : "Request failed");
-    }
+    await browse(group);
   }
   ui.outro("Done");
 }
@@ -207,11 +207,18 @@ async function browse(name: string): Promise<void> {
   const command = commands.find(item => item.name === name);
   if (command) { await interactiveCommand(command); return; }
   const options = children(name);
-  const chosen = take(await ui.autocomplete({ message: `Choose a command · ${name}`, options: [
-    { value: "", label: "Back" },
-    ...options.map(item => ({ value: item.name, label: item.description, hint: item.label })),
-  ] }));
-  if (chosen) await browse(chosen);
+  for (;;) {
+    const selected = await ui.autocomplete({ message: `Choose a command · ${name}:`, options: [
+      { value: "", label: "Back" },
+      ...options.map(item => ({ value: item.name, label: `${item.label} — ${item.description}` })),
+    ] });
+    if (ui.isCancel(selected) || !selected) return;
+    try { await browse(selected); }
+    catch (error) {
+      if (error instanceof Cancelled) ui.log.info("Cancelled");
+      else ui.log.error(error instanceof Error ? plainText(error.message) : "Request failed");
+    }
+  }
 }
 
 export async function main(argv: string[]) {
@@ -228,11 +235,11 @@ export async function main(argv: string[]) {
       request.values[request.command.argument.name] = await chooseAthlete();
     }
     checkFields(request.command, request.values);
-    if (request.command.name === "garmin auth" && request.values.method === undefined && tty() && !json) {
+    if (request.command.name === "integrations garmin auth" && request.values.method === undefined && tty() && !json) {
       request.values.method = take(await selectGarminMethod());
     }
     let selected: AthleteContext | undefined;
-    const spinner = !json && tty() && /^(training plan|food (search|log)|sync run-due|garmin (bind|sync|backfill|enrich|metrics|personal-check))$/.test(request.command.name) ? ui.spinner() : undefined;
+    const spinner = !json && tty() && contactsProvider(request.command) ? ui.spinner() : undefined;
     spinner?.start("Contacting provider");
     let result: unknown;
     try {

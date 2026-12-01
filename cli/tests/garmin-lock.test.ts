@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { addAthlete, claimGarmin, migrateDatabase, openStorage, syncClaims, type StorageConnection } from "@footon/storage";
-import { withGarminClaim } from "../src/garmin";
+import { withGarminClaim } from "@footon/app";
 
 let storage: StorageConnection | undefined;
 afterEach(() => { storage?.close(); storage = undefined; });

@@ -7,21 +7,21 @@
 Initialize Footon and create an athlete first. In the examples, omit `--athlete alex` when the database has exactly one athlete.
 
 ```sh
-footon garmin auth --athlete alex
-footon garmin bind --athlete alex
-footon garmin backfill --athlete alex --all
-footon garmin backfill --athlete alex --from 2026-10-01 --to 2026-10-07
-footon garmin enrich --athlete alex --limit 10
-footon garmin metrics --athlete alex --days 14
-footon garmin sync --athlete alex --days 14
-footon garmin coverage --athlete alex --from 2026-10-01 --to 2026-10-07 --json
+footon integrations garmin auth --athlete alex
+footon integrations garmin bind --athlete alex
+footon sync backfill --athlete alex --all
+footon sync backfill --athlete alex --from 2026-10-01 --to 2026-10-07
+footon sync enrich --athlete alex --limit 10
+footon sync metrics --athlete alex --days 14
+footon sync import --athlete alex --days 14
+footon sync coverage --athlete alex --from 2026-10-01 --to 2026-10-07 --json
 ```
 
 `auth` prompts for credentials without printing them. For non-interactive credentials, inject `GARMIN_EMAIL` and `GARMIN_PASSWORD` into the process environment. MFA requires a terminal, including when credentials were supplied through the environment. To renew an unusable saved login, use `auth --replace`; a successful replacement for a bound athlete must match the existing account. Tokens are scoped to the athlete under `FOOTON_HOME`, not found through the default Garmin client path.
 
 `bind` verifies the authenticated Garmin profile and associates it with the athlete in SQLite. It refuses to reassign a binding or bind the same account to another athlete. Imports verify the binding again before requesting datasets. Earlier imported data cannot establish a binding.
 
-`backfill --all` starts at Garmin's earliest recorded activity. Garmin exposes no account creation date, so the reported start is an estimate and the report says so; without activities the import covers a bounded 10-year horizon. `--all` and explicit ranges are both split into 90-day windows. Every window is checked against the per-dataset coverage ledger first, so an interrupted import resumes at the first uncovered day and completed windows are not repeated. Rate-limited requests retry with `Retry-After` up to three times and 60 seconds per wait; once exhausted, further requests for that account stop and the job is deferred until the provider deadline, while other athletes remain eligible. The report separates queried dates (`coverage`), returned records (`totals`), and provider limits (`limitations`, which flags leading windows Garmin answered with no records). `--dry-run` contacts Garmin but uses a read-only SQLite connection and in-memory tokens. `coverage` is local and does not require tokens. Recurring schedules are opt-in via `footon sync configure`; history is a finite queued request, not a recurring job.
+`backfill --all` starts at Garmin's earliest recorded activity. Garmin exposes no account creation date, so the reported start is an estimate and the report says so; without activities the import covers a bounded 10-year horizon. `--all` and explicit ranges are both split into 90-day windows. Every window is checked against the per-dataset coverage ledger first, so an interrupted import resumes at the first uncovered day and completed windows are not repeated. Rate-limited requests retry with `Retry-After` up to three times and 60 seconds per wait; once exhausted, further requests for that account stop and the job is deferred until the provider deadline, while other athletes remain eligible. The report separates queried dates (`coverage`), returned records (`totals`), and provider limits (`limitations`, which flags leading windows Garmin answered with no records). `--dry-run` contacts Garmin but uses in-memory tokens and does not write imported data, coverage, or provider status. `coverage` is local and does not require tokens. Recurring schedules are opt-in via `footon sync schedule`; history is a finite queued request, not a recurring job.
 
 Incremental `sync` is unchanged. It defaults to seven lookback days and revisits the earliest uncovered day plus the overlap before it, so recent and incomplete days stay fresh after a backfill.
 
@@ -41,17 +41,17 @@ Missing values do not become zero. The importer skips missing measurements and r
 
 ## Activity detail and training metrics
 
-`garmin enrich` adds Garmin's own workout detail to completed activities: auto laps from `activities.splits` (distance, duration, moving time, heart rate, cadence, power, calories, elevation), time in heart-rate and power zones, and weather. Weather arrives in the account's measurement system (`statute_us` or `metric`) and is stored in Celsius and kph; if Garmin does not report the system, weather is left empty rather than guessing.
+`sync enrich` adds Garmin's own workout detail to completed activities: auto laps from `activities.splits` (distance, duration, moving time, heart rate, cadence, power, calories, elevation), time in heart-rate and power zones, and weather. Weather arrives in the account's measurement system (`statute_us` or `metric`) and is stored in Celsius and kph; if Garmin does not report the system, weather is left empty rather than guessing.
 
 Enrichment is queued, not exhaustive. It selects activities with no stored detail, newest first, and writes one row per activity, so a later run resumes at the first unenriched activity and never re-downloads a completed one. `--limit` bounds a run (default 25, max 200) and `--from`/`--to` restrict the queue. Failed activities stay queued and are retried. Each activity costs four requests, issued one at a time with a short pause rather than in parallel. The remaining client capabilities are intentionally not fetched per activity: the `details` time series (large chart/polyline payloads), `typedsplits`, `split_summaries`, and original-file downloads.
 
-`garmin sync` enriches automatically: after the incremental import it runs one bounded enrichment batch (`--enrich-limit`, default 25; `--no-enrich` to skip). Because the queue is newest first, newly imported activities are enriched immediately and the historical backlog drains a batch per run. Rerunning is safe and resumes where the last run stopped.
+`sync import` enriches automatically: after the incremental import it runs one bounded enrichment batch (`--enrich-limit`, default 25; `--no-enrich` to skip). Because the queue is newest first, newly imported activities are enriched immediately and the historical backlog drains a batch per run. Rerunning is safe and resumes where the last run stopped.
 
-Throttling is handled in two stages. Individual requests retry with `Retry-After` up to three times; if Garmin still refuses, the batch stops instead of hammering the account and records a cooldown (`deferred_until` in `sync_state`, never longer than an hour). Later runs inside that cooldown make no provider request and report the backlog as deferred. Coverage, backlog, failures, and the cooldown are visible in `garmin sync --json`, `garmin enrich`, and `footon doctor`.
+Throttling is handled in two stages. Individual requests retry with `Retry-After` up to three times; if Garmin still refuses, the batch stops instead of hammering the account and records a cooldown (`deferred_until` in `sync_state`, never longer than an hour). Later runs inside that cooldown make no provider request and report the backlog as deferred. Coverage, backlog, failures, and the cooldown are visible in `sync import --json`, `sync enrich`, and `footon system doctor`.
 
-All mutable Garmin operations share one atomic per-athlete SQLite claim across manual and scheduled runs, including bind and credential replacement. A competing process fails closed; a provably dead owner can be reclaimed conditionally. Scheduled work uses `sync run-due`, stays serial, and preserves committed coverage checkpoints when interrupted.
+All mutable Garmin operations share one atomic per-athlete SQLite claim across manual and scheduled runs, including bind and credential replacement. A competing process fails closed; a provably dead owner can be reclaimed conditionally. Scheduled work uses `sync run`, stays serial, and preserves committed coverage checkpoints when interrupted.
 
-`garmin metrics` imports longitudinal metrics Garmin already computed: VO2 max for the requested range in one request, daily training-readiness scores for at most the most recent 14 days, and current race predictions in the response. VO2 max and readiness are stored as Vitals observations, so repeated runs update rather than duplicate. Race predictions are reported but not stored.
+`sync metrics` imports longitudinal metrics Garmin already computed: VO2 max for the requested range in one request, daily training-readiness scores for at most the most recent 14 days, and current race predictions in the response. VO2 max and readiness are stored as Vitals observations, so repeated runs update rather than duplicate. Race predictions are reported but not stored.
 
 ## Updates and sync state
 

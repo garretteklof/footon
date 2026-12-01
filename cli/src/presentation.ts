@@ -1,34 +1,32 @@
 import { stripVTControlCharacters } from "node:util";
 import type { Athlete } from "@footon/storage";
 import type { ActivityDetail, CompletedActivity } from "@footon/blocks";
-import type { SyncStatus } from "@footon/app";
+import type { GarminCapability, SyncStatus } from "@footon/app";
 import type { SyncReport } from "@footon/sync";
 import type { AthleteContext } from "./athlete-context";
 import { commands, type Command } from "./commands";
 
 const topics: Record<string, string> = {
-  init: "Initialize local storage",
-  db: "Database status and migrations",
-  doctor: "Local readiness and provider checks",
-  athlete: "Athlete profile, goals, records, races, and active selection",
-  identity: "Trusted sender mappings",
-  "athlete goal": "Training goals",
-  "athlete pr": "Personal records",
-  "athlete race": "Target races",
-  training: "Completed training and plans",
-  food: "Nutrition and food logs",
+  athlete: "Profiles, selection, goals, records, races, and trusted identities",
+  training: "Completed activities, analysis, and planned workouts",
+  food: "Food search, logging, and nutrition totals",
   vitals: "Physiological observations and trends",
-  provider: "Optional integration settings",
-  "provider fdc": "FoodData Central settings",
-  "provider final-surge": "Final Surge settings",
-  sync: "Offline sync schedules, status, and bounded due work",
-  "sync configure": "Per-athlete recurring work and finite history queue",
-  garmin: "Garmin authentication and imports",
+  integrations: "Connect and check external accounts",
+  sync: "Import data, schedule work, and inspect coverage",
+  system: "Local storage, migrations, and diagnostics",
+  "athlete identity": "Trusted Hermes sender mappings",
+  "athlete goal": "Training goals",
+  "athlete record": "Personal records",
+  "athlete race": "Target races",
+  "integrations fdc": "USDA FoodData Central",
+  "integrations final-surge": "Final Surge training plans",
+  "integrations garmin": "Garmin sign-in, account binding, and capabilities",
 };
 
 export function children(prefix = "") {
   const start = prefix ? `${prefix} ` : "";
-  return [...new Set(commands.filter(c => c.name.startsWith(start)).map(c => c.name.slice(start.length).split(" ")[0]))]
+  const names = [...new Set(commands.filter(c => c.name.startsWith(start)).map(c => c.name.slice(start.length).split(" ")[0]))];
+  return names
     .map(label => {
       const name = `${start}${label}`;
       const command = commands.find(c => c.name === name);
@@ -85,7 +83,7 @@ const sample: Record<string, string> = {
   date: "2026-05-10", description: "'Finish a 10K'", index: "1", sender: "+15551230000", query: "oats", "fdc-id": "123", grams: "40",
   entry: "RECORD_ID",
 };
-const additions: Record<string, string> = { "athlete edit": "--name 'Alex Runner'", "food edit": "--grams 40", "vitals edit": "--value 3" };
+const additions: Record<string, string> = { "athlete edit": "--name 'Alex Runner'", "food edit": "--grams 40", "vitals edit": "--value 3", "sync backfill": "--from 2026-01-05 --to 2026-01-11", "sync schedule": "--incremental-minutes 60" };
 function leafExample(command: Command) {
   const args = command.fields.flatMap(f => f.name === "yes" ? ["--yes"] : f.required ? [`--${f.name} ${sample[f.name] ?? f.choices?.[0] ?? "VALUE"}`] : []);
   if (command.argument) args.unshift(sample[command.argument.name] ?? "VALUE");
@@ -100,14 +98,14 @@ export function help(name: string, command?: Command) {
   const options: Row[] = [["-h, --help", "Show this help"]];
   if (command) {
     if (command.argument) options.unshift(["[ID]", command.argument.description]);
-    for (const f of command.fields) options.push([`--${f.name}${f.boolean ? "" : ` ${f.choices ? "CHOICE" : "VALUE"}`}`, `${f.description}${f.required ? " (required)" : ""}${f.choices ? `. Choose: ${f.choices.join(", ")}` : ""}`]);
-    if (command.athlete) options.push(["--athlete ID", command.athlete === "diagnostic" ? "Override the athlete for local, Garmin, or Final Surge checks; not USDA." : "Override the active athlete for this command only"]);
+    for (const f of command.fields) options.push([`--${f.name}${f.boolean ? "" : ` ${f.name === "athlete" ? "ID" : f.choices ? "CHOICE" : "VALUE"}`}`, `${f.description}${f.required ? " (required)" : ""}${f.choices ? `. Choose: ${f.choices.join(", ")}` : ""}`]);
+    if (command.athlete) options.push(["--athlete ID", "Override the active athlete for this command only"]);
     options.push(["--json", "Write machine-readable results"]);
   }
   const example = command ? leafExample(command) : entries.length ? `${invocation} ${entries.find(e => !e.command)?.label ?? entries[0].label} --help` : `${invocation} --help`;
   const usage = command ? `${invocation}${command.argument ? " [ID]" : ""} [options]` : `${invocation} <command> [options]`;
   const sections = [wrap(name ? `Footon · ${name}` : "Footon", columns).map(bold).join("\n"), block(command?.description ?? (name ? topics[name] ?? name : "Local training, nutrition, and athlete tools"), columns)];
-  if (command) sections.push(block(command.athlete === "required" ? "Scope: athlete" : command.athlete === "diagnostic" ? "Scope: application, with optional athlete diagnostics" : "Scope: application", columns));
+  if (command) sections.push(block(command.athlete === "required" ? "Scope: athlete" : command.fields.some(field => field.name === "athlete") ? "Scope: application, with an optional athlete filter" : "Scope: application", columns));
   if (!name) sections.push(block("Run footon without arguments to open the guided menu.", columns));
   sections.push("", bold("Usage"), block(usage, columns, "  "));
   if (!command && entries.length) sections.push("", bold("Commands"), rows(entries.map(e => [e.label, e.description]), columns));
@@ -290,7 +288,7 @@ function detailBody(result: unknown, columns: number, units: "metric" | "imperia
   ].filter(Boolean).join(" · ");
   const lines = [heading, summary];
   if (!detail) {
-    lines.push("", "No Garmin detail stored for this activity. Run footon garmin enrich.");
+    lines.push("", "No Garmin detail stored for this activity. Run footon sync enrich.");
     return renderLines(lines, columns);
   }
   lines.push("", "Laps", lapTable(detail.laps, columns, units));
@@ -325,14 +323,14 @@ function enrichBody(result: unknown, columns: number) {
   if (report.status === "deferred") {
     return [
       `Paused until ${report.deferredUntil}; ${count(report.deferred)} activities are queued.`,
-      "Garmin throttled an earlier run. Rerun footon garmin enrich after the cooldown.",
+      "Garmin throttled an earlier run. Rerun footon sync enrich after the cooldown.",
     ].map(line => block(line, columns)).join("\n");
   }
   return [
     `${count(report.enriched)} of ${count(report.requested)} ${report.requested === 1 ? "activity" : "activities"} enriched${report.failed ? `, ${count(report.failed)} failed` : ""}`,
     report.deferredUntil
       ? `Garmin kept throttling; paused until ${report.deferredUntil} with ${count(report.deferred)} deferred.`
-      : `${count(report.remaining)} activities still need detail. Rerun footon garmin enrich to continue.`,
+      : `${count(report.remaining)} activities still need detail. Rerun footon sync enrich to continue.`,
     ...(report.issues.length ? [`${count(report.issues.length)} issues; use --json for details.`] : []),
   ].map(line => block(line, columns)).join("\n");
 }
@@ -411,10 +409,39 @@ export function resultBody(command: Command, result: unknown, columns: number, o
   if (command.name === "training summary") return summaryBody(result, columns, options.units ?? "metric");
   if (command.name === "training detail") return detailBody(result, columns, options.units ?? "metric");
   if (command.name === "sync status") return syncStatusBody(result as SyncStatus, columns);
-  if (command.name === "garmin enrich") return enrichBody(result, columns);
-  if (command.name === "garmin metrics") return metricsBody(result, columns);
-  if (command.name === "garmin backfill") return historyBody(result as SyncReport, columns);
-  if (command.name === "garmin sync") return syncBody(result as SyncReport & { enrichment?: EnrichmentResult }, columns);
+  if (command.name === "system doctor") {
+    const { database, athleteCount, integrations } = result as {
+      database: { path: string; status: string; applied?: number; expected?: number; foreignKeyViolations?: number };
+      athleteCount?: number;
+      integrations: { fdc: string; finalSurge?: string; garmin?: string; tokenPresent?: boolean };
+    };
+    const label = (status: string) => status.replaceAll("_", " ");
+    return [
+      `Database: ${label(database.status)}`, `Path: ${database.path}`,
+      ...(database.applied === undefined ? [] : [`Migrations: ${database.applied} / ${database.expected} applied`, `Foreign key violations: ${database.foreignKeyViolations}`]),
+      ...(athleteCount === undefined ? [] : [`Athletes: ${athleteCount}`]),
+      `FoodData Central: ${label(integrations.fdc)}`,
+      ...(integrations.finalSurge ? [`Final Surge: ${label(integrations.finalSurge)}`] : []),
+      ...(integrations.garmin ? [`Garmin: ${label(integrations.garmin)}${integrations.tokenPresent ? " · SSO session saved" : ""}`] : []),
+      "", "No provider was contacted. Use footon sync status for job and coverage details.",
+    ].map(line => block(line, columns)).join("\n");
+  }
+  if (command.name === "integrations garmin capabilities") {
+    const capabilities = result as GarminCapability[];
+    return ["Saved configuration only; no provider check was made.", ...(["sso", "personal"] as const).flatMap(method => {
+      const supported = capabilities.filter(row => row.method === method && row.supported);
+      const first = supported[0];
+      if (!first) return [];
+      return ["", `${method === "sso" ? "Garmin Connect (SSO)" : "Garmin Personal API"}: ${first.configured ? "configured" : "not configured"}`,
+        `  Binding: ${first.binding} · last authentication: ${first.auth.replaceAll("_", " ")}`,
+        `  Supports: ${supported.map(row => row.operation).join(", ")}`,
+        ...(first.cooldownUntil ? [`  Cooldown until ${first.cooldownUntil}`] : [])];
+    })].map(line => block(line, columns)).join("\n");
+  }
+  if (command.name === "sync enrich") return enrichBody(result, columns);
+  if (command.name === "sync metrics") return metricsBody(result, columns);
+  if (command.name === "sync backfill") return historyBody(result as SyncReport, columns);
+  if (command.name === "sync import") return syncBody(result as SyncReport & { enrichment?: EnrichmentResult }, columns);
   return dataLines(result, columns).join("\n");
 }
 

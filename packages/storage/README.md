@@ -6,8 +6,8 @@ Storage provides the shared SQLite/Drizzle connection, migrations, athlete and a
 
 ## Migrations and diagnostics
 
-- `footon init` creates or migrates the database. `footon db migrate` explicitly applies migrations; back up existing data before migration.
-- `footon db status` checks SQLite and the checked-in migration journal without changing database contents. `footon doctor` also reports local configuration and coverage.
+- `footon system init` creates a new database. `footon system migrate` explicitly upgrades an existing one; back up existing data first.
+- `footon system doctor` checks SQLite, migration state, configuration, and coverage without changing database contents.
 - `bun run --filter @footon/storage db:generate` creates a versioned migration from the domain schemas. Review it before applying it.
 - Domain or integration tests can migrate an isolated database with `migrateStorage(path)` or `migrateDatabase(db)`. MCP does not initialize or migrate at startup.
 

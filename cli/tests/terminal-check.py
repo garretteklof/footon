@@ -28,11 +28,14 @@ def interactive(home, steps, args=(), *, columns=100, no_color=False, extra_env=
                             env=env, start_new_session=True)
     os.close(slave)
     captured = bytearray()
+    escapes = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+    def screen():
+        return escapes.sub(b"", captured)
     try:
+        start = 0
         for marker, keys in steps:
-            start = len(captured)
             deadline = time.monotonic() + 5
-            while marker.encode() not in captured[start:]:
+            while marker.encode() not in screen()[start:]:
                 if not select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
                     raise AssertionError(f"Prompt {marker!r} did not appear: {captured.decode(errors='replace')[-3000:]}")
                 try:
@@ -41,6 +44,7 @@ def interactive(home, steps, args=(), *, columns=100, no_color=False, extra_env=
                     if error.errno != errno.EIO:
                         raise
                     raise AssertionError(f"Terminal exited before {marker!r}: {captured.decode(errors='replace')[-3000:]}") from error
+            start = screen().index(marker.encode(), start) + len(marker.encode())
             if keys:
                 os.write(master, keys)
         assert proc.wait(timeout=5) == exit_code, captured.decode(errors="replace")
@@ -74,8 +78,8 @@ with tempfile.TemporaryDirectory(prefix="footon-pty-onboard-") as home:
         ("IANA timezone", b"\r"),
         ("Running background", b"\r"),
         ("Semicolon-separated preferences", b"\r"),
-        ("Configure a provider now?", b"\r"),
-        ("Main menu", b"\x03"),
+        ("Connect a provider now?", b"\r"),
+        ("◆  Main menu", b"\x03"),
     ])
     check = subprocess.check_output([*executable,"athlete","show","--json"], env=dict(base_env,FOOTON_HOME=home), text=True)
     assert json.loads(check) == {
@@ -86,14 +90,24 @@ with tempfile.TemporaryDirectory(prefix="footon-pty-onboard-") as home:
     env = dict(base_env, FOOTON_HOME=home)
     subprocess.run([*executable,"athlete","edit","--background","Old background", "--preferences", "Keep this"], env=env, check=True, capture_output=True)
     interactive(home, [
-        ("Main menu", b"\x1b[B" * 2 + b"\r"),
-        ("Choose a command · athlete", b"background\r"),
+        ("◆  Main menu", b"athlete\r"),
+        ("◆  Choose a command · athlete:", b"background\r"),
         ("Display name", b"\r"),
         ("IANA timezone", b"\r"),
         ("Running background", b":clear\r"),
         ("Semicolon-separated preferences", b"\r"),
-        ("Main menu", b"\x03"),
+        ("◆  Choose a command · athlete:", b"back\r"),
+        ("◆  Main menu", b"quit\r"),
     ])
+    navigation = interactive(home, [
+        ("◆  Main menu", b"athlete\r"),
+        ("◆  Choose a command · athlete:", b"identity\r"),
+        ("◆  Choose a command · athlete identity:", b"list\r"),
+        ("◆  Choose a command · athlete identity:", b"back\r"),
+        ("◆  Choose a command · athlete:", b"back\r"),
+        ("◆  Main menu", b"quit\r"),
+    ])
+    assert "No records" in navigation
     profile = json.loads(subprocess.check_output([*executable,"athlete","show","--json"], env=env, text=True))
     assert profile["runningBackground"] is None and profile["trainingPreferences"] == ["Keep this"]
     subprocess.run([*executable,"athlete","add","--id","sam","--name","Sam Runner","--timezone","UTC"], env=env, check=True, capture_output=True)
@@ -112,13 +126,13 @@ with tempfile.TemporaryDirectory(prefix="footon-pty-onboard-") as home:
     assert not sgr.search(plain_picker), plain_picker
     preference, = (Path(home) / "cli").glob("*.active-athlete")
     preference.write_text("\x1b[31mremoved\x1b[0m\n")
-    stale_menu = interactive(home, [("Main menu", b"\x03")], no_color=True)
+    stale_menu = interactive(home, [("◆  Main menu", b"\x03")], no_color=True)
     assert not sgr.search(stale_menu), repr([stale_menu[max(0, m.start()-14):m.end()+22] for m in sgr.finditer(stale_menu)])
 print("PTY onboarding and cancellation passed")
 
 with tempfile.TemporaryDirectory(prefix="footon-pty-personal-") as home:
     env = dict(base_env, FOOTON_HOME=home)
-    subprocess.run([*executable, "init", "--json"], env=env, check=True, capture_output=True)
+    subprocess.run([*executable, "system", "init", "--json"], env=env, check=True, capture_output=True)
     subprocess.run([*executable, "athlete", "add", "--id", "alex", "--name", "Alex", "--timezone", "UTC", "--json"], env=env, check=True, capture_output=True)
     directory = Path(home) / "garmin" / "alex"
     directory.mkdir(parents=True, mode=0o700)
@@ -143,18 +157,18 @@ with tempfile.TemporaryDirectory(prefix="footon-pty-personal-") as home:
     injected = {"BUN_OPTIONS": f"--preload={mock}"}
     text = interactive(home, [
         ("Garmin authentication method", b"\x1b[B\r"),
-        ("Garmin Personal API key", b"synthetic-personal-key\r"),
-    ], ("garmin", "auth", "--athlete", "alex"), extra_env=injected, columns=120)
+        ("◆  Create a key in Garmin Connect:", b"synthetic-personal-key\r"),
+    ], ("integrations", "garmin", "auth", "--athlete", "alex"), extra_env=injected, columns=120)
     key = directory / "personal-api.key"
     assert key.read_text().strip() == "synthetic-personal-key" and key.stat().st_mode & 0o777 == 0o600
     assert "synthetic-personal-key" not in text and sso.read_bytes() == before
-    text = interactive(home, [("Garmin Personal API key", b"invalid-fixture-key\r")],
-                       ("garmin", "auth", "--athlete", "alex", "--method", "personal", "--replace"), extra_env=injected, exit_code=1, columns=120)
+    text = interactive(home, [("◆  Create a key in Garmin Connect:", b"invalid-fixture-key\r")],
+                       ("integrations", "garmin", "auth", "--athlete", "alex", "--method", "personal", "--replace"), extra_env=injected, exit_code=1, columns=120)
     assert "HTTP 403" in text and "provider echo secret" not in text and "invalid-fixture-key" not in text
     assert key.read_text().strip() == "synthetic-personal-key" and sso.read_bytes() == before
-    status = subprocess.check_output([*executable,"garmin","auth","--method","sso","--json"], env=env, text=True)
+    status = subprocess.check_output([*executable,"integrations","garmin","auth","--method","sso","--json"], env=env, text=True)
     assert json.loads(status)["status"] == "saved_token_exists" and key.exists()
-    text = subprocess.check_output([*executable,"garmin","personal-check","--from","2026-01-01","--to","2026-01-02","--json"], env=dict(env, **injected), text=True)
+    text = subprocess.check_output([*executable,"integrations","garmin","probe","--from","2026-01-01","--to","2026-01-02","--json"], env=dict(env, **injected), text=True)
     result = json.loads(text)
     assert result["ok"] and not result["syncEnabled"] and result["accountBinding"] == "unverified"
     assert result["endpoints"]["dailySummaries"]["records"] == 1 and "private-fixture-name" not in text and "123456" not in text

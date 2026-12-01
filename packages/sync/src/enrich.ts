@@ -312,7 +312,7 @@ function writeEnrichmentState(
     .onConflictDoUpdate({ target: [syncState.userId, syncState.provider, syncState.dataset], set }).run();
 }
 
-/** Offline view of enrichment progress for `footon doctor`. */
+/** Offline view of enrichment progress for `footon sync status`. */
 export function getGarminEnrichment(db: FootonDb, userId: string) {
   const state = readEnrichmentState(db, userId);
   return {

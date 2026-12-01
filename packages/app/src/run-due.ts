@@ -8,37 +8,30 @@ import {
   getGarminClaim,
   getSyncWindows,
   getUncoveredSyncRanges,
+  garminTokenPath,
   listDueJobs,
   pinHistoryRange,
   releaseGarmin,
   syncJobs,
-  wakeDeferredGarminJobs,
   type Athlete,
   type JobKind,
   type JobOutcome,
   type SyncJob,
 } from "@footon/storage";
 import {
-  DEFAULT_ENRICH_LIMIT,
   chunkDateRange,
   discoverGarminHistoryStart,
-  enrichGarminActivities,
   GarminProviderStopError,
   providerStop,
   recordProviderStop,
   requireVerifiedGarminAccount,
-  runGarminHistorySync,
-  runGarminSync,
-  syncGarminMetrics,
   SYNC_DATASETS,
-  type GarminHistoryClient,
-  type GarminEnrichClient,
-  type GarminMetricsClient,
   type ProviderStop,
   type SyncReport,
   type Wait,
 } from "@footon/sync";
-import { GarminCapabilityError, requireGarminCapability, type AppContext } from "./garmin-capabilities";
+import { GarminCapabilityError, type AppContext } from "./garmin-capabilities";
+import { garminImports, loadGarmin, runGarminOperation, type GarminImportClient } from "./garmin";
 
 export type ScheduleOptions = {
   /** Minutes between runs; only an explicit value creates or updates the schedule. 0 disables it. */
@@ -53,7 +46,7 @@ export type RunDueOptions = {
   maxJobs?: number;
   deadline?: Date;
   onProgress?: (message: string) => void;
-  /** Adapter-supplied credentials: the CLI loads the token file, tests inject fakes. */
+  /** Test seam for provider transport; defaults to this athlete’s saved SSO session. */
   openClient?: (athlete: Athlete) => Promise<RunnerClient>;
   /** Test seam for provider rate-limit waits. */
   wait?: (ms: number) => Promise<void>;
@@ -76,7 +69,7 @@ export type RunDueReport = {
   stoppedBy: "deadline" | "cancelled" | null;
 };
 
-export type RunnerClient = GarminHistoryClient & GarminEnrichClient & GarminMetricsClient;
+export type RunnerClient = GarminImportClient;
 
 export const MAX_JOBS = 8;
 /** Cooperative budget; the systemd stop limit is larger so this exits first. */
@@ -176,13 +169,6 @@ function stopOutcome(stop: ProviderStop, job: SyncJob, now: Date): JobOutcome {
   return { status: "deferred", deferredBy: stop.kind, nextDueAt: next, error: stop.message };
 }
 
-function persistObservedStop(ctx: AppContext, job: SyncJob, error: unknown, stop: ProviderStop, now: Date) {
-  if (error instanceof GarminProviderStopError) return;
-  if (job.method === "sso" || job.method === "personal") {
-    recordProviderStop(ctx.db, job.userId, job.method, stop, now);
-  }
-}
-
 function syncOutcome(job: SyncJob, report: SyncReport, now: Date): JobOutcome {
   if (report.stop) return stopOutcome(report.stop, job, now);
   const stored = report.totals.imported + report.totals.updated + report.totals.unchanged;
@@ -195,8 +181,8 @@ function syncOutcome(job: SyncJob, report: SyncReport, now: Date): JobOutcome {
 }
 
 async function historyOutcome(
-  ctx: AppContext, job: SyncJob, athlete: Athlete, garmin: RunnerClient, options: RunDueOptions,
-  wait: Wait, owner: string, now: Date,
+  ctx: AppContext, job: SyncJob, athlete: Athlete, garmin: RunnerClient, imports: ReturnType<typeof garminImports>,
+  owner: string, now: Date,
 ): Promise<JobOutcome> {
   const today = localToday(ctx, athlete);
   let range: { startDate: string; endDate: string };
@@ -218,9 +204,7 @@ async function historyOutcome(
   const index = windows.findIndex(covers);
   if (index < 0) return { status: "complete", nextDueAt: now.toISOString(), error: null };
 
-  const report = await runGarminHistorySync({
-    db: ctx.db, user: athlete, garmin, range: windows[index], now, onProgress: options.onProgress, wait,
-  });
+  const report = await imports.history(windows[index]);
   if (report.stop) return stopOutcome(report.stop, job, now);
   const stored = report.totals.imported + report.totals.updated + report.totals.unchanged;
   if (covers(windows[index])) {
@@ -244,72 +228,66 @@ async function executeJob(
   const now = ctx.now();
   let exceeded = false;
   try {
-    try { requireGarminCapability(ctx, athlete.id, method, job.kind); }
-    catch (error) {
-      if (error instanceof GarminProviderStopError) throw error;
-      if (error instanceof GarminCapabilityError && error.reason === "configuration") {
-        throw new GarminProviderStopError({ kind: "auth", message: "Garmin credentials are not configured; authenticate this athlete", retryAfter: null });
-      }
-      throw error;
-    }
-    if (!options.openClient) throw new Error("runDueSync needs a Garmin client factory");
-    const garmin = observing(await options.openClient(athlete), canRun, remaining, () => { exceeded = true; });
-    // A rate-limit wait that cannot finish inside the budget defers instead of sleeping past it.
-    const wait = async (ms: number, rateLimited = false) => {
-      if (!canRun() || remaining() <= ms) {
-        if (rateLimited) {
-          const now = ctx.now();
-          const stop = { kind: "throttle", message: "Garmin is rate limiting this account; provider calls are deferred", retryAfter: new Date(now.getTime() + ms).toISOString() } as const;
-          recordProviderStop(ctx.db, job.userId, method, stop, now);
-          throw new GarminProviderStopError(stop);
+    return await runGarminOperation(ctx, athlete.id, method, job.kind, async () => {
+      const openClient = options.openClient
+        ?? ((athlete: Athlete) => loadGarmin(garminTokenPath(athlete.id, ctx.home), false));
+      const garmin = observing(await openClient(athlete), canRun, remaining, () => { exceeded = true; });
+      // A rate-limit wait that cannot finish inside the budget defers instead of sleeping past it.
+      const wait: Wait = async (ms, rateLimited = false) => {
+        if (!canRun() || remaining() <= ms) {
+          if (rateLimited) {
+            const now = ctx.now();
+            const stop = { kind: "throttle", message: "Garmin is rate limiting this account; provider calls are deferred", retryAfter: new Date(now.getTime() + ms).toISOString() } as const;
+            recordProviderStop(ctx.db, job.userId, method, stop, now);
+            throw new GarminProviderStopError(stop);
+          }
+          exceeded = true;
+          throw new BudgetExceeded();
         }
-        exceeded = true;
-        throw new BudgetExceeded();
+        await (options.wait ?? pause)(ms);
+      };
+      const imports = garminImports(ctx, athlete, garmin, { wait, onProgress: options.onProgress });
+      let outcome: JobOutcome;
+      if (job.kind === "history") outcome = await historyOutcome(ctx, job, athlete, garmin, imports, owner, now);
+      else if (job.kind === "enrichment") {
+        const report = await imports.enrichment();
+        if (report.stop) outcome = stopOutcome(report.stop, job, now);
+        else if (report.status === "deferred") {
+          outcome = { status: "deferred", nextDueAt: report.deferredUntil ?? new Date(now.getTime() + 15 * 60_000).toISOString(), error: "Garmin enrichment is deferred by a cooldown" };
+        } else if (report.status === "complete") outcome = { status: "complete", nextDueAt: cadenceDue(job, now), error: null };
+        else {
+          outcome = {
+            status: report.status,
+            nextDueAt: report.status === "failed" ? retryDue(job, now) : new Date(now.getTime() + CONTINUE_MS).toISOString(),
+            error: report.status === "failed" ? "Garmin enrichment failed; details were omitted" : null,
+          };
+        }
+      } else if (job.kind === "metrics") {
+        const report = await imports.metrics();
+        if (report.stop) outcome = stopOutcome(report.stop, job, now);
+        else {
+          const stored = [report.vo2max, report.training_readiness].reduce((sum, counts) => sum + counts.imported + counts.updated + counts.unchanged, 0);
+          const failed = report.vo2max.failed + report.training_readiness.failed;
+          outcome = failed
+            ? { status: stored ? "partial" : "failed", nextDueAt: retryDue(job, now), error: "Some Garmin metrics failed; details were omitted" }
+            : { status: stored ? "complete" : "empty", nextDueAt: cadenceDue(job, now), error: null };
+        }
+      } else {
+        const today = localToday(ctx, athlete);
+        // Historical gaps belong to the history job. Recurring polls cover recent days only.
+        const startDate = addDays(today, -(INCREMENTAL_DAYS - 1));
+        const report = await imports.recent({ startDate, endDate: today });
+        outcome = syncOutcome(job, report, now);
       }
-      await (options.wait ?? pause)(ms);
-    };
-    let outcome: JobOutcome;
-    if (job.kind === "history") outcome = await historyOutcome(ctx, job, athlete, garmin, options, wait, owner, now);
-    else if (job.kind === "enrichment") {
-      const report = await enrichGarminActivities({
-        db: ctx.db, user: athlete, garmin, limit: DEFAULT_ENRICH_LIMIT, now, onProgress: options.onProgress, wait,
-      });
-      if (report.stop) outcome = stopOutcome(report.stop, job, now);
-      else if (report.status === "deferred") {
-        outcome = { status: "deferred", nextDueAt: report.deferredUntil ?? new Date(now.getTime() + 15 * 60_000).toISOString(), error: "Garmin enrichment is deferred by a cooldown" };
-      } else if (report.status === "complete") outcome = { status: "complete", nextDueAt: cadenceDue(job, now), error: null };
-      else {
-        outcome = {
-          status: report.status,
-          nextDueAt: report.status === "failed" ? retryDue(job, now) : new Date(now.getTime() + CONTINUE_MS).toISOString(),
-          error: report.status === "failed" ? "Garmin enrichment failed; details were omitted" : null,
-        };
-      }
-    } else if (job.kind === "metrics") {
-      const report = await syncGarminMetrics({ db: ctx.db, user: athlete, garmin, days: 7, now, onProgress: options.onProgress, wait });
-      if (report.stop) outcome = stopOutcome(report.stop, job, now);
-      else {
-        const stored = [report.vo2max, report.training_readiness].reduce((sum, counts) => sum + counts.imported + counts.updated + counts.unchanged, 0);
-        const failed = report.vo2max.failed + report.training_readiness.failed;
-        outcome = failed
-          ? { status: stored ? "partial" : "failed", nextDueAt: retryDue(job, now), error: "Some Garmin metrics failed; details were omitted" }
-          : { status: stored ? "complete" : "empty", nextDueAt: cadenceDue(job, now), error: null };
-      }
-    } else {
-      const today = localToday(ctx, athlete);
-      // Historical gaps belong to the history job. Recurring polls cover recent days only.
-      const startDate = addDays(today, -(INCREMENTAL_DAYS - 1));
-      const report = await runGarminSync({ db: ctx.db, user: athlete, garmin, range: { startDate, endDate: today }, now });
-      outcome = syncOutcome(job, report, now);
-    }
-    if (exceeded && !outcome.deferredBy) return { status: "deferred", deferredBy: "budget", nextDueAt: now.toISOString(), error: "Run budget exhausted; work resumes next tick" };
-    return outcome;
+      if (exceeded && !outcome.deferredBy) return { status: "deferred", deferredBy: "budget", nextDueAt: now.toISOString(), error: "Run budget exhausted; work resumes next tick" };
+      return outcome;
+    });
   } catch (error) {
-    const stop = providerStop(error, ctx.now());
-    if (stop) {
-      persistObservedStop(ctx, job, error, stop, ctx.now());
-      return stopOutcome(stop, job, ctx.now());
+    if (error instanceof GarminCapabilityError && error.reason === "configuration") {
+      return stopOutcome({ kind: "auth", message: "Garmin credentials are not configured; authenticate this athlete", retryAfter: null }, job, now);
     }
+    const stop = providerStop(error, ctx.now());
+    if (stop) return stopOutcome(stop, job, ctx.now());
     if (exceeded || error instanceof BudgetExceeded) {
       return { status: "deferred", deferredBy: "budget", nextDueAt: now.toISOString(), error: "Run budget exhausted; work resumes next tick" };
     }
@@ -354,11 +332,6 @@ export async function runDueSync(ctx: AppContext, options: RunDueOptions = {}): 
     } finally { releaseGarmin(ctx.db, userId, owner); }
   }
   return { startedAt: startedAt.toISOString(), deadline: deadline.toISOString(), considered: due.length, jobs, stoppedBy };
-}
-
-/** Resumes deferred jobs after the operator successfully repairs SSO credentials or binding. */
-export function resumeDeferredGarminJobs(ctx: AppContext, athleteId: string) {
-  return wakeDeferredGarminJobs(ctx.db, athleteId, ctx.now());
 }
 
 function minutes(value: number) {

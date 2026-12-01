@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { GarminRateLimitError } from "@footon/garmin";
 import { addAthlete, claimGarmin, garminTokenPath, migrateDatabase, openStorage, syncJobs, type StorageConnection } from "@footon/storage";
 import { readProviderState, recordProviderAuthenticated, recordProviderStop } from "@footon/sync";
-import { configureSyncSchedule, resumeDeferredGarminJobs, runDueSync, type RunnerClient } from "../src/run-due";
+import { configureSyncSchedule, runDueSync, type RunnerClient } from "../src/run-due";
+import { resumeDeferredGarminJobs } from "../src/garmin";
 
 const homes: string[] = [];
 const connections: StorageConnection[] = [];
@@ -328,6 +329,20 @@ test("a history rate-limit wait defers to Retry-After when it cannot fit the inv
   expect(waited).toEqual([100, 100]);
   expect(calls).toBe(3);
   expect(x.storage.sqlite.query("SELECT COUNT(*) AS count FROM sync_claims").get()).toEqual({ count: 0 });
+});
+
+test("a scheduled recent import cannot wait past the invocation budget on a rate limit", async () => {
+  const x = fixture([["alice", "101"]]);
+  addJob(x.storage, "alice", "incremental", start.toISOString());
+  const client = fake(101);
+  client.garmin.activities.listByDate = async () => { throw new GarminRateLimitError("limited", 2); };
+  const report = await runDueSync(x.ctx, {
+    openClient: async () => client.garmin,
+    deadline: new Date(start.getTime() + 250),
+    wait: async () => { throw new Error("This wait exceeds the budget"); },
+  });
+  expect(report.jobs[0]).toMatchObject({ status: "deferred", nextDueAt: "2026-12-01T12:00:02.000Z" });
+  expect(readProviderState(x.storage.db, "alice", "sso")?.cooldownUntil).toBe("2026-12-01T12:00:02.000Z");
 });
 
  test("history-only configuration preserves prior cadence choices and never opts in omitted jobs", () => {

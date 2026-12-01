@@ -104,12 +104,12 @@ export function requireGarminCapability(
       : `Garmin SSO does not support ${operation}`);
   }
   if (operation !== "auth" && !capability.configured) {
-    throw new GarminCapabilityError("configuration", method === "personal" ? "No saved Garmin Personal API key; run footon garmin auth --method personal" : "No saved Garmin token; run footon garmin auth");
+    throw new GarminCapabilityError("configuration", method === "personal" ? "No saved Garmin Personal API key; run footon integrations garmin auth --method personal" : "No saved Garmin token; run footon integrations garmin auth");
   }
   const stop = stopFor(capability);
   if (stop) throw new GarminProviderStopError(stop);
   if (method === "sso" && IMPORT_OPERATIONS.has(operation) && capability.binding !== "bound") {
-    throw new GarminProviderStopError({ kind: "binding", message: "This Footon athlete is not bound to a Garmin account; run the bind command first", retryAfter: null });
+    throw new GarminProviderStopError({ kind: "binding", message: "This Footon athlete is not bound to a Garmin account; run footon integrations garmin bind", retryAfter: null });
   }
   return capability;
 }

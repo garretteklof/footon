@@ -97,7 +97,7 @@ export async function probeGarminPersonal(
   const { startDate, endDate } = range;
   if (Temporal.PlainDate.from(startDate).until(endDate).days > 6) throw new Error("Choose at most seven dates for a Personal API check");
   const key = readPersonalKey(ssoPath);
-  if (!key) throw new Error("No saved Garmin Personal API key; run footon garmin auth --method personal");
+  if (!key) throw new Error("No saved Garmin Personal API key; run footon integrations garmin auth --method personal");
   const api = createClient(key);
   await api.authenticate();
   const probes = {
